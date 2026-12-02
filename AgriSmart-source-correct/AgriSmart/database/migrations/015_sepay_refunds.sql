@@ -1,0 +1,23 @@
+CREATE TABLE IF NOT EXISTS sepay_refund_jobs (
+  complaint_id BIGINT UNSIGNED PRIMARY KEY,
+  order_id BIGINT UNSIGNED NOT NULL,
+  product_id BIGINT UNSIGNED NOT NULL,
+  admin_id BIGINT UNSIGNED NOT NULL,
+  idempotency_key VARCHAR(100) NOT NULL UNIQUE,
+  environment ENUM('sandbox','production') NOT NULL,
+  bank_account_id CHAR(36) NOT NULL,
+  bank_reference VARCHAR(120) NOT NULL,
+  original_amount DECIMAL(12,2) NOT NULL,
+  amount DECIMAL(12,2) NOT NULL,
+  transaction_id CHAR(36) NULL,
+  provider_refund_id VARCHAR(100) NULL UNIQUE,
+  status ENUM('queued','pending','completed','failed') NOT NULL DEFAULT 'queued',
+  last_error VARCHAR(120) NULL,
+  next_attempt_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY (order_id, product_id),
+  KEY (status, next_attempt_at),
+  FOREIGN KEY (complaint_id) REFERENCES complaints(id),
+  FOREIGN KEY (order_id) REFERENCES orders(id),
+  FOREIGN KEY (admin_id) REFERENCES users(id)
+);

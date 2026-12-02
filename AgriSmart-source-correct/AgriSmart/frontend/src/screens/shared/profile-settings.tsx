@@ -20,6 +20,7 @@ import {
   Wheat,
   Save,
   X,
+  FileText,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -343,6 +344,9 @@ export function UserSettingsPage() {
             <Globe className="size-4 text-blue-600" /> Khác
           </h3>
           <div className="space-y-3">
+            <Button variant="outline" onClick={() => navigate("buyer-agreement-view")} className="w-full justify-start text-stone-700">
+              <FileText className="size-4 mr-2 text-emerald-600" /> Xem Hợp đồng & Thỏa thuận mua sắm đã ký
+            </Button>
             {accountRole === "seller" && <Button variant="outline" onClick={() => { setMode("seller"); navigate("seller-dashboard"); }} className="w-full justify-start">
               <Wheat className="size-4 mr-2" /> Chuyển sang chế độ Người bán
             </Button>}

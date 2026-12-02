@@ -4,9 +4,10 @@ import { CheckCircle2, KeyRound, Lock, Shield } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
-import { changePassword, disableTwoFactor, enableTwoFactor, getTwoFactorStatus, setupTwoFactor } from "@/lib/api-client";
+import { changePassword, disableTwoFactor, enableTwoFactor, getTwoFactorStatus, setupTwoFactor, getWebPhoneStatus, requestWebPhoneOtp, confirmWebPhoneOtp, type WebPhoneStatus } from "@/lib/api-client";
 
 export function SecuritySettings() {
   const { toast } = useToast();
@@ -59,13 +60,14 @@ export function SecuritySettings() {
   };
 
   return <>
+    <PhoneVerificationCard />
     <Card className="mb-4 p-6">
       <h3 className="mb-4 flex items-center gap-2 font-bold"><Lock className="size-4 text-green-600"/>Đổi mật khẩu</h3>
       <form onSubmit={submitPassword} className="space-y-3">
-        <div><Label htmlFor="security-current-password">Mật khẩu hiện tại</Label><Input id="security-current-password" type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} className="mt-1" required/></div>
+        <div><Label htmlFor="security-current-password">Mật khẩu hiện tại</Label><PasswordInput id="security-current-password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} wrapperClassName="mt-1" required/></div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <div><Label htmlFor="security-new-password">Mật khẩu mới</Label><Input id="security-new-password" type="password" autoComplete="new-password" minLength={8} maxLength={128} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} className="mt-1" required/></div>
-          <div><Label htmlFor="security-confirm-password">Nhập lại mật khẩu mới</Label><Input id="security-confirm-password" type="password" autoComplete="new-password" minLength={8} maxLength={128} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className="mt-1" required/></div>
+          <div><Label htmlFor="security-new-password">Mật khẩu mới</Label><PasswordInput id="security-new-password" autoComplete="new-password" minLength={8} maxLength={128} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} wrapperClassName="mt-1" required/></div>
+          <div><Label htmlFor="security-confirm-password">Nhập lại mật khẩu mới</Label><PasswordInput id="security-confirm-password" autoComplete="new-password" minLength={8} maxLength={128} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} wrapperClassName="mt-1" required/></div>
         </div>
         <Button type="submit" disabled={loading}>Cập nhật mật khẩu</Button>
       </form>
@@ -78,7 +80,7 @@ export function SecuritySettings() {
         <p className="mb-4 flex items-center gap-2 text-sm font-medium text-green-700"><CheckCircle2 className="size-4"/>Đang bật xác thực hai bước</p>
         <form onSubmit={turnOff} className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">
-            <div><Label htmlFor="security-disable-password">Mật khẩu hiện tại</Label><Input id="security-disable-password" type="password" autoComplete="current-password" value={disablePassword} onChange={(event) => setDisablePassword(event.target.value)} className="mt-1" required/></div>
+            <div><Label htmlFor="security-disable-password">Mật khẩu hiện tại</Label><PasswordInput id="security-disable-password" autoComplete="current-password" value={disablePassword} onChange={(event) => setDisablePassword(event.target.value)} wrapperClassName="mt-1" required/></div>
             <div><Label htmlFor="security-disable-code">Mã xác thực</Label><Input id="security-disable-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))} className="mt-1" required/></div>
           </div>
           <Button type="submit" variant="outline" disabled={loading}>Tắt xác thực hai bước</Button>
@@ -93,4 +95,57 @@ export function SecuritySettings() {
       </form> : <Button type="button" variant="outline" disabled={loading} onClick={() => void startSetup()}>Thiết lập xác thực hai bước</Button>}
     </Card>
   </>;
+}
+
+
+function PhoneVerificationCard() {
+  const [status, setStatus] = useState<WebPhoneStatus | null>(null);
+  const [phone, setPhone] = useState("");
+  const [otp, setOtp] = useState("");
+  const [challenge, setChallenge] = useState<{ challenge: string; phone: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setError("");
+    void getWebPhoneStatus().then(result => { if (active) { setStatus(result); setPhone(result.phone); } })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "Không tải được trạng thái xác minh."); });
+    return () => { active = false; };
+  }, [retry]);
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!status?.available || busy) return;
+    setBusy(true); setError("");
+    try {
+      if (challenge) {
+        const result = await confirmWebPhoneOtp(challenge.challenge, otp);
+        setStatus(result); setPhone(result.phone); setChallenge(null); setOtp("");
+      } else setChallenge(await requestWebPhoneOtp(phone.trim()));
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Không xác minh được số điện thoại."); }
+    finally { setBusy(false); }
+  }
+
+  return <Card className="mb-4 space-y-3 p-6">
+    <h3 className="font-bold">Xác minh số điện thoại</h3>
+    {!!error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    {!status && error && <Button size="sm" type="button" variant="outline" onClick={() => setRetry(value => value + 1)}>Thử lại</Button>}
+    {!status && !error && <p className="text-sm">Đang tải trạng thái…</p>}
+    {status?.verified && <p className="text-sm font-semibold text-green-800">Đã xác minh · {status.phone}</p>}
+    {status && !status.available && <p className="text-sm text-stone-600">Dịch vụ OTP qua SMS chưa được cấu hình.</p>}
+    {status?.available && <form className="space-y-2" onSubmit={submit}>
+      {challenge ? <>
+        <p className="text-sm">Nhập mã SMS gửi đến {challenge.phone}.</p>
+        <Input aria-label="Mã OTP" placeholder="Mã OTP" required inputMode="numeric" minLength={4} maxLength={10}
+          autoComplete="one-time-code" disabled={busy} value={otp} onChange={event => setOtp(event.target.value.replace(/\D/g, ""))} />
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setChallenge(null); setOtp(""); setError(""); }}>Gửi lại mã hoặc đổi số</Button>
+      </> : <Input type="tel" aria-label="Số di động Việt Nam" placeholder="Số di động Việt Nam" required autoComplete="tel"
+        disabled={busy} value={phone} onChange={event => setPhone(event.target.value)} />}
+      <Button size="sm" type="submit" disabled={busy || (!challenge && status.verified && status.phone === phone)}>
+        {busy ? "Đang xử lý…" : challenge ? "Xác nhận mã" : "Gửi mã SMS"}
+      </Button>
+    </form>}
+  </Card>;
 }

@@ -5,14 +5,15 @@ export type Cert = "organic" | "vietgap" | "ocop" | "globalgap" | "unverified";
 export type Region = string;
 
 // Shipping policy configured for this storefront.
-export const STANDARD_SHIPPING_FEE = 30000;
-export const FREE_SHIPPING_THRESHOLD = 300000;
+export const STANDARD_SHIPPING_FEE = 25000;
+export const FREE_SHIPPING_THRESHOLD = 250000;
 
 export type Product = {
   id: string;
   name: string;
   category: "traicay" | "raucu" | "nongsan" | "theomua" | "noibat" | "uudai";
   categoryLabel: string;
+  categorySlug?: string;
   price: number;
   oldPrice?: number;
   unit: string;
@@ -24,6 +25,7 @@ export type Product = {
   rating: number;
   reviews: number;
   seller: string;
+  sellerId?: number | null;
   sellerRating: number;
   image: string;
   desc: string;

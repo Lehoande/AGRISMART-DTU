@@ -54,10 +54,10 @@ export function ProductCard({ product }: { product: Product }) {
       whileHover={{ y: -4 }}
       transition={{ duration: 0.3 }}
       onClick={openDetail}
-      className="bg-white rounded-2xl border border-stone-200 overflow-hidden hover:shadow-xl transition-all duration-300 flex flex-col justify-between group cursor-pointer"
+      className="bg-white rounded-2xl border border-stone-200/90 overflow-hidden shadow-xs hover:shadow-xl hover:border-green-200 transition-all duration-300 flex flex-col justify-between group cursor-pointer"
     >
       <div>
-        <div className="relative h-48 overflow-hidden bg-stone-50">
+        <div className="relative h-52 overflow-hidden bg-stone-100">
           <img
             src={product.image}
             alt={product.name}
@@ -67,6 +67,7 @@ export function ProductCard({ product }: { product: Product }) {
               if (!event.currentTarget.src.endsWith("/product-placeholder.svg")) event.currentTarget.src = "/product-placeholder.svg";
             }}
           />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/20 to-transparent" />
           <span
             className={`absolute top-3 left-3 ${badgeClass} text-white text-[10px] font-bold px-2.5 py-1 rounded-full shadow`}
           >
@@ -114,8 +115,8 @@ export function ProductCard({ product }: { product: Product }) {
         </div>
       </div>
 
-      <div className="p-4 pt-0">
-        <div className="flex items-baseline gap-2 mb-3">
+      <div className="p-4 pt-3 border-t border-stone-100">
+        <div className="flex items-baseline gap-2 mb-2.5">
           <span className="text-lg font-black text-green-700">
             {formatPrice(product.price)}
           </span>
@@ -129,7 +130,7 @@ export function ProductCard({ product }: { product: Product }) {
 
         <div className="mb-3 flex items-center gap-1.5 text-[11px] text-stone-500">
           <Truck className="size-3.5 shrink-0 text-green-600" />
-          <span>Phí ship {formatPrice(STANDARD_SHIPPING_FEE)} · miễn phí từ {formatPrice(FREE_SHIPPING_THRESHOLD)}</span>
+          <span className="truncate">Ship {formatPrice(STANDARD_SHIPPING_FEE)} · miễn phí từ {formatPrice(FREE_SHIPPING_THRESHOLD)}</span>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -140,16 +141,17 @@ export function ProductCard({ product }: { product: Product }) {
               e.stopPropagation();
               openDetail();
             }}
-            className="border-green-600 text-green-700 hover:bg-green-50 text-xs font-bold h-9"
+            className="border-green-600 text-green-700 hover:bg-green-50 text-xs font-bold h-9 rounded-xl"
           >
             <Eye className="size-3.5 mr-1" /> Chi tiết
           </Button>
           <Button
             size="sm"
+            disabled={product.stock <= 0}
             onClick={handleAdd}
-            className="bg-green-600 hover:bg-green-700 text-xs font-bold h-9 shadow"
+            className="bg-green-600 hover:bg-green-700 text-xs font-bold h-9 rounded-xl shadow-xs disabled:opacity-50"
           >
-            <ShoppingCart className="size-3.5 mr-1" /> Thêm
+            <ShoppingCart className="size-3.5 mr-1" /> {product.stock > 0 ? "Thêm" : "Hết hàng"}
           </Button>
         </div>
       </div>

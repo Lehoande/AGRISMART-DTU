@@ -1,0 +1,31 @@
+{
+  "name": "mobile",
+  "version": "1.0.0",
+  "main": "index.ts",
+  "scripts": {
+    "start": "node scripts/start.cjs buyer",
+    "start:buyer": "node scripts/start.cjs buyer",
+    "start:seller": "node scripts/start.cjs seller",
+    "android": "node scripts/start.cjs buyer --android",
+    "ios": "node scripts/start.cjs buyer --ios"
+  },
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "expo": "~58.1.0",
+    "expo-camera": "~58.0.14",
+    "expo-constants": "~58.0.16",
+    "expo-crypto": "~58.0.9",
+    "expo-image-picker": "~58.0.10",
+    "expo-notifications": "~58.1.10",
+    "expo-print": "~58.0.9",
+    "expo-status-bar": "~58.0.5",
+    "expo-video": "~58.0.14",
+    "react": "^19.3.0",
+    "react-native": "^0.88.1"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "typescript": "~6.0.3"
+  },
+  "private": true
+}

@@ -89,4 +89,20 @@ CREATE TABLE IF NOT EXISTS browsing_events (
  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL,
  FOREIGN KEY(product_id) REFERENCES products(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS seller_profiles (
+  user_id BIGINT UNSIGNED PRIMARY KEY,
+  farm_name VARCHAR(180) NOT NULL,
+  farm_address VARCHAR(500) NOT NULL,
+  citizen_id VARCHAR(20) NULL,
+  citizen_card_date DATE NULL,
+  id_card_front_url MEDIUMTEXT NULL,
+  id_card_back_url MEDIUMTEXT NULL,
+  status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+  reviewed_at DATETIME NULL,
+  reviewed_by BIGINT UNSIGNED NULL,
+  review_note VARCHAR(1000) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 INSERT IGNORE INTO categories(name,slug) VALUES ('Rau củ','rau-cu'),('Trái cây','trai-cay'),('Gạo & ngũ cốc','gao-ngu-coc'),('Nông sản khác','nong-san-khac');

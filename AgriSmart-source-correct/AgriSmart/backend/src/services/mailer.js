@@ -21,4 +21,14 @@ async function sendMail({ to, subject, text }) {
   }
 }
 
-module.exports = { sendMail };
+async function sendRecoveryMail(to, code) {
+  if (!transporter) throw new Error('SMTP unavailable');
+  await transporter.sendMail({
+    from: process.env.MAIL_FROM || 'AgriSmart <no-reply@agrismart.local>',
+    to,
+    subject: 'Mã khôi phục mật khẩu AgriSmart',
+    text: `Mã khôi phục của bạn: ${code}\nMã có hiệu lực 15 phút và chỉ dùng một lần.\nNếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua thư này.`,
+  });
+}
+
+module.exports = { sendMail, sendRecoveryMail };

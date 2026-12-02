@@ -5,8 +5,6 @@ import {
   Sprout,
   Mail,
   Lock,
-  Eye,
-  EyeOff,
   ArrowLeft,
   ArrowRight,
   Wheat,
@@ -14,26 +12,33 @@ import {
   CheckCircle2,
   FileText,
   ShieldCheck,
+  CreditCard,
+  Upload,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
 import { useNav } from "@/lib/nav-store";
 import { sellerAgreementSections } from "@/lib/seller-agreement";
-import { getAuthToken, loginApi, logoutApi, onboardSellerApi, registerApi, registerSellerApi, verifyLoginTwoFactor } from "@/lib/api-client";
+import { SellerContractDocument } from "@/components/agri/seller-contract-document";
+import { BuyerContractDocument } from "@/components/agri/buyer-contract-document";
+import { confirmWebRecovery, requestWebRecovery, getAuthToken, loginApi, logoutApi, onboardSellerApi, registerApi, registerSellerApi, verifyLoginTwoFactor } from "@/lib/api-client";
 import { CommuneAutocomplete, DistrictAutocomplete, hasDistrictOptions, ProvinceAutocomplete } from "@/components/agri/province-autocomplete";
 
 export function LoginPage() {
   const navigate = useNav((s) => s.navigate);
-  const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState("");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [challengeToken, setChallengeToken] = useState("");
   const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [recovering, setRecovering] = useState(false);
+  const [loginNotice, setLoginNotice] = useState("");
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,7 +47,7 @@ export function LoginPage() {
     try {
       const result = challengeToken
         ? await verifyLoginTwoFactor(challengeToken, twoFactorCode)
-        : await loginApi(email.trim(), password);
+        : await loginApi(email.trim(), password, /^\+?[\d .-]+$/.test(email.trim()));
       if ("requires_two_factor" in result && result.requires_two_factor) {
         setChallengeToken(result.challenge_token || "");
         return;
@@ -56,6 +61,10 @@ export function LoginPage() {
       if (result.user.role !== "customer" && result.user.role !== "seller") {
         logoutApi();
         setLoginError("Vai trò tài khoản chưa được hỗ trợ.");
+        return;
+      }
+      if (result.user.role === "customer" && window.location.pathname === "/seller") {
+        window.location.assign("/?view=buyer");
         return;
       }
       navigate(result.user.role === "customer" ? "buyer-home" : "seller-dashboard");
@@ -82,7 +91,7 @@ export function LoginPage() {
           </div>
           <div>
             <div className="text-xl font-extrabold text-[#14532d]">
-              Agri<span className="text-amber-500">Smart</span> AI
+              Agri<span className="text-amber-500">Smart</span>
             </div>
             <div className="text-xs text-stone-500">Đăng nhập tài khoản</div>
           </div>
@@ -93,17 +102,20 @@ export function LoginPage() {
           Đăng nhập để tiếp tục mua sắm nông sản và trái cây.
         </p>
 
-        <form onSubmit={handleLogin} className="space-y-4">
+        {recovering ? <WebPasswordRecovery initialEmail={email.includes("@") ? email : ""} onBack={() => setRecovering(false)}
+          onComplete={address => { setEmail(address); setPassword(""); setLoginNotice("Đã đặt lại mật khẩu. Hãy đăng nhập."); setRecovering(false); }} />
+          : <form onSubmit={handleLogin} className="space-y-4">
+          {!!loginNotice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-800">{loginNotice}</p>}
           {loginError && <p role="alert" className="text-sm text-red-600 bg-red-50 rounded-lg p-3">{loginError}</p>}
           {!challengeToken && <>
           <div>
-            <Label htmlFor="email">Email hoặc số điện thoại</Label>
+            <Label htmlFor="email">Email hoặc số điện thoại Seller</Label>
             <div className="relative mt-1">
               <Mail className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-stone-400" />
               <Input
                 id="email"
-                type="email"
-                placeholder="email@example.com"
+                type="text" autoComplete="username"
+                placeholder="Email hoặc số điện thoại Seller"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="pl-10 h-11"
@@ -116,22 +128,15 @@ export function LoginPage() {
             <Label htmlFor="password">Mật khẩu</Label>
             <div className="relative mt-1">
               <Lock className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-stone-400" />
-              <Input
+              <PasswordInput
                 id="password"
-                type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
                 placeholder="••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="pl-10 pr-10 h-11"
+                className="pl-10 h-11"
                 required
               />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600"
-              >
-                {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-              </button>
             </div>
           </div>
 
@@ -142,7 +147,8 @@ export function LoginPage() {
                 Ghi nhớ đăng nhập
               </Label>
             </div>
-            <button type="button" className="text-green-600 hover:underline font-medium">
+            <button type="button" className="text-green-600 hover:underline font-medium" disabled={isLoggingIn}
+              onClick={() => { setLoginNotice(""); setLoginError(""); setPassword(""); setRecovering(true); }}>
               Quên mật khẩu?
             </button>
           </div></>}
@@ -157,7 +163,7 @@ export function LoginPage() {
           <Button type="submit" disabled={isLoggingIn || (Boolean(challengeToken) && twoFactorCode.length !== 6)} size="lg" className="w-full h-12 bg-green-600 hover:bg-green-700 shadow-lg shadow-green-600/30">
             {isLoggingIn ? "Đang xác thực…" : challengeToken ? "Xác nhận mã" : "Đăng nhập"}
           </Button>
-        </form>
+        </form>}
 
         <div className="mt-6 text-center text-sm text-stone-500">
           Chưa có tài khoản?{" "}
@@ -176,6 +182,50 @@ export function LoginPage() {
 // ============================================
 // SIGNUP ROLE SELECTION
 // ============================================
+function WebPasswordRecovery({ initialEmail, onBack, onComplete }: {
+  initialEmail: string; onBack: () => void; onComplete: (email: string) => void;
+}) {
+  const [email, setEmail] = useState(initialEmail);
+  const [sent, setSent] = useState(false);
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    if (sent && password !== confirmation) { setError("Mật khẩu nhập lại chưa khớp."); return; }
+    setBusy(true); setError("");
+    try {
+      if (sent) { await confirmWebRecovery(code.trim(), password); onComplete(email.trim()); }
+      else { await requestWebRecovery(email.trim()); setSent(true); }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Chưa khôi phục được mật khẩu."); }
+    finally { setBusy(false); }
+  }
+
+  return <form className="space-y-3" onSubmit={submit}>
+    <h2 className="font-bold">Khôi phục mật khẩu</h2>
+    {sent ? <>
+      <p className="text-sm text-stone-600">Nếu email thuộc AgriSmart, bạn sẽ nhận mã khôi phục có hiệu lực 15 phút.</p>
+      <Input aria-label="Mã khôi phục" placeholder="Mã khôi phục" required minLength={32} maxLength={32}
+        autoComplete="one-time-code" value={code} disabled={busy} onChange={event => setCode(event.target.value)} />
+      <PasswordInput aria-label="Mật khẩu mới" placeholder="Mật khẩu mới" required minLength={8} autoComplete="new-password"
+        value={password} disabled={busy} onChange={event => setPassword(event.target.value)} />
+      <PasswordInput aria-label="Nhập lại mật khẩu mới" placeholder="Nhập lại mật khẩu mới" required minLength={8} autoComplete="new-password"
+        value={confirmation} disabled={busy} onChange={event => setConfirmation(event.target.value)} />
+      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setSent(false); setCode(""); setError(""); }}>Gửi lại mã hoặc đổi email</Button>
+    </> : <Input type="email" aria-label="Email đã đăng ký" placeholder="Email đã đăng ký" required autoComplete="email"
+      value={email} disabled={busy} onChange={event => setEmail(event.target.value)} />}
+    {!!error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    <div className="flex flex-wrap gap-2">
+      <Button type="submit" disabled={busy}>{busy ? "Đang xử lý…" : sent ? "Đặt lại mật khẩu" : "Gửi mã khôi phục"}</Button>
+      <Button type="button" variant="outline" onClick={onBack} disabled={busy}>Quay lại đăng nhập</Button>
+    </div>
+  </form>;
+}
+
 export function SignupRolePage() {
   const navigate = useNav((s) => s.navigate);
 
@@ -195,7 +245,7 @@ export function SignupRolePage() {
               <Sprout className="size-7" />
             </div>
             <div className="text-2xl font-extrabold text-[#14532d]">
-              Agri<span className="text-amber-500">Smart</span> AI
+              Agri<span className="text-amber-500">Smart</span>
             </div>
           </div>
           <h1 className="text-3xl font-extrabold mb-2">Bạn muốn tham gia với vai trò nào?</h1>
@@ -276,6 +326,48 @@ export function SignupRolePage() {
 // ============================================
 // SELLER SIGNUP - với thông tin cơ bản
 // ============================================
+function compressIdCardImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith("image/")) {
+      reject(new Error("Vui lòng chọn một tệp hình ảnh."));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1200;
+        let width = img.width;
+        let height = img.height;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          reject(new Error("Trình duyệt không hỗ trợ xử lý ảnh."));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
+        resolve(dataUrl);
+      };
+      img.onerror = () => reject(new Error("Không thể tải hình ảnh."));
+      img.src = e.target?.result as string;
+    };
+    reader.onerror = () => reject(new Error("Không thể đọc tệp ảnh."));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function SellerSignupPage() {
   const navigate = useNav((s) => s.navigate);
   const [signupError, setSignupError] = useState("");
@@ -283,6 +375,14 @@ export function SellerSignupPage() {
   const [farmLocation, setFarmLocation] = useState({ province: "", district: "", ward: "" });
   const [farmName, setFarmName] = useState("");
   const [showFarmSuggestions, setShowFarmSuggestions] = useState(false);
+  const [citizenId, setCitizenId] = useState("");
+  const [citizenCardDate, setCitizenCardDate] = useState("");
+  const [idCardFront, setIdCardFront] = useState<string | null>(null);
+  const [idCardBack, setIdCardBack] = useState<string | null>(null);
+  const [bankAccountName, setBankAccountName] = useState("");
+  const [bankName, setBankName] = useState("");
+  const [bankAccountNo, setBankAccountNo] = useState("");
+  const [taxId, setTaxId] = useState("");
   const farmNameSuggestions = [
     { name: "HTX Nông nghiệp Ngọc Hoàng", area: "Sơn La", source: "https://vca.org.vn/gio-g-truy-xuat-nguon-goc-hop-tac-xa-chay-dua-so-hoa-du-lieu-vung-trong-video34093.html" },
     { name: "HTX Dịch vụ nông lâm nghiệp Bình Sơn", area: "Thanh Hóa", source: "https://vca.org.vn/gio-g-truy-xuat-nguon-goc-hop-tac-xa-chay-dua-so-hoa-du-lieu-vung-trong-video34093.html" },
@@ -297,7 +397,42 @@ export function SellerSignupPage() {
   const filteredFarmSuggestions = farmName.trim()
     ? farmNameSuggestions.filter(({ name }) => name.toLocaleLowerCase("vi").includes(farmName.trim().toLocaleLowerCase("vi")))
     : farmNameSuggestions;
-  useEffect(() => { const timer = window.setTimeout(() => setIsExistingCustomer(Boolean(getAuthToken())), 0); return () => window.clearTimeout(timer); }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setIsExistingCustomer(Boolean(getAuthToken())), 0);
+    const rawDraft = typeof window !== "undefined" ? window.sessionStorage.getItem("agrismart_seller_signup_draft") : null;
+    if (rawDraft) {
+      try {
+        const d = JSON.parse(rawDraft);
+        if (d.farm_name) setFarmName(d.farm_name);
+        if (d.citizen_id) setCitizenId(d.citizen_id);
+        if (d.citizen_card_date) setCitizenCardDate(d.citizen_card_date);
+        if (d.id_card_front_url) setIdCardFront(d.id_card_front_url);
+        if (d.id_card_back_url) setIdCardBack(d.id_card_back_url);
+        if (d.bank_account_name) setBankAccountName(d.bank_account_name);
+        if (d.bank_name) setBankName(d.bank_name);
+        if (d.bank_account_no) setBankAccountNo(d.bank_account_no);
+        if (d.tax_id) setTaxId(d.tax_id);
+      } catch {}
+    }
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>, side: "front" | "back") => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      setSignupError("Ảnh không được vượt quá 15MB.");
+      return;
+    }
+    try {
+      const compressed = await compressIdCardImage(file);
+      if (side === "front") setIdCardFront(compressed);
+      else setIdCardBack(compressed);
+      setSignupError("");
+    } catch (err) {
+      setSignupError(err instanceof Error ? err.message : "Không thể xử lý ảnh.");
+    }
+  };
 
   const saveSellerDraft = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -307,10 +442,46 @@ export function SellerSignupPage() {
     const confirmPassword = String(data.get("confirmPassword") || "");
     if (!isExistingCustomer && password.length < 8) { setSignupError("Mật khẩu cần có ít nhất 8 ký tự."); return; }
     if (!isExistingCustomer && password !== confirmPassword) { setSignupError("Mật khẩu xác nhận không khớp."); return; }
+    if (!citizenId.trim() || !/^\d{12}$/.test(citizenId.trim())) {
+      setSignupError("Vui lòng nhập đúng số Căn cước công dân gồm 12 chữ số.");
+      return;
+    }
+    if (!citizenCardDate) {
+      setSignupError("Vui lòng chọn ngày cấp Căn cước công dân.");
+      return;
+    }
+    if (!idCardFront || !idCardBack) {
+      setSignupError("Vui lòng tải lên đầy đủ ảnh chụp mặt trước và mặt sau CCCD.");
+      return;
+    }
+    if (bankAccountName.trim().length < 2) {
+      setSignupError("Vui lòng nhập họ tên chủ tài khoản ngân hàng.");
+      return;
+    }
+    if (bankName.trim().length < 2) {
+      setSignupError("Vui lòng nhập tên ngân hàng nhận thanh toán.");
+      return;
+    }
+    if (!/^[A-Za-z0-9]{6,30}$/.test(bankAccountNo.replace(/\s+/g, "").trim())) {
+      setSignupError("Số tài khoản ngân hàng cần từ 6 đến 30 ký tự chữ/số.");
+      return;
+    }
+    if (!/^\d{10}(\d{3}|-\d{3})?$/.test(taxId.trim())) {
+      setSignupError("Mã số thuế phải gồm 10 hoặc 13 chữ số.");
+      return;
+    }
     const draft = {
       name: String(data.get("name") || "").trim(), phone: String(data.get("phone") || "").trim(),
       email: String(data.get("email") || "").trim(), farm_name: String(data.get("farm_name") || "").trim(),
       farm_address: [farmLocation.ward, farmLocation.district, farmLocation.province].filter(Boolean).join(", "),
+      citizen_id: citizenId.trim(),
+      citizen_card_date: citizenCardDate,
+      id_card_front_url: idCardFront,
+      id_card_back_url: idCardBack,
+      bank_account_name: bankAccountName.trim(),
+      bank_name: bankName.trim(),
+      bank_account_no: bankAccountNo.replace(/\s+/g, "").trim(),
+      tax_id: taxId.trim(),
       password, mode: isExistingCustomer ? "existing-customer" : "new-account",
     };
     window.sessionStorage.setItem("agrismart_seller_signup_draft", JSON.stringify(draft));
@@ -336,7 +507,7 @@ export function SellerSignupPage() {
               <Wheat className="size-6" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold">Bán nông sản cùng AgriSmart AI</h1>
+              <h1 className="text-2xl font-bold">Bán nông sản cùng AgriSmart</h1>
               <p className="text-sm text-stone-500">{isExistingCustomer ? "Tạo gian hàng trên tài khoản hiện tại" : "Đăng ký tài khoản người bán"}</p>
             </div>
           </div>
@@ -420,13 +591,175 @@ export function SellerSignupPage() {
                 <CommuneAutocomplete id="farm-ward" province={farmLocation.province} district={hasDistrictOptions(farmLocation.province) ? farmLocation.district : undefined} value={farmLocation.ward} onChange={(ward) => setFarmLocation((current) => ({ ...current, ward }))} placeholder={farmLocation.province ? "Gõ để tìm xã/phường" : "Chọn tỉnh/thành phố trước"} className="h-11 mt-1" required maxLength={120} />
                 {farmLocation.province && hasDistrictOptions(farmLocation.province) === 0 && <p className="mt-1 text-xs text-stone-500">Theo danh mục địa giới hiện tại, hãy chọn xã/phường trực tiếp; không cần quận/huyện.</p>}
               </div>
+
+              {/* Thông tin xác thực Căn cước công dân (CCCD) */}
+              <div className="sm:col-span-2 rounded-2xl border-2 border-dashed border-amber-300 bg-amber-50/60 p-5">
+                <div className="mb-4 flex items-center gap-3">
+                  <div className="flex size-10 items-center justify-center rounded-xl bg-amber-500 text-white shadow-sm">
+                    <CreditCard className="size-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-stone-900 text-base">Cung cấp Căn cước công dân (CCCD) *</h3>
+                    <p className="text-xs text-stone-600">Thông tin dùng để đối soát danh tính chủ gian hàng trước khi Ban quản trị phê duyệt</p>
+                  </div>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-4 mb-4">
+                  <div>
+                    <Label htmlFor="citizen-id">Số Căn cước công dân (12 số) *</Label>
+                    <Input
+                      id="citizen-id"
+                      value={citizenId}
+                      onChange={(e) => setCitizenId(e.target.value.replace(/\D/g, "").slice(0, 12))}
+                      placeholder="Ví dụ: 001201012345"
+                      required
+                      maxLength={12}
+                      className="h-11 mt-1 bg-white font-mono tracking-wider text-base"
+                    />
+                    <p className="mt-1 text-[11px] text-stone-500">Nhập đúng 12 chữ số trên thẻ CCCD gắn chip</p>
+                  </div>
+                  <div>
+                    <Label htmlFor="citizen-date">Ngày cấp CCCD *</Label>
+                    <Input
+                      id="citizen-date"
+                      type="date"
+                      value={citizenCardDate}
+                      onChange={(e) => setCitizenCardDate(e.target.value)}
+                      required
+                      max={new Date().toISOString().split("T")[0]}
+                      className="h-11 mt-1 bg-white"
+                    />
+                    <p className="mt-1 text-[11px] text-stone-500">Ngày cấp ở mặt sau thẻ Căn cước công dân</p>
+                  </div>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-4">
+                  {/* Mặt trước */}
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-semibold text-stone-800">Ảnh mặt trước CCCD *</Label>
+                    {idCardFront ? (
+                      <div className="relative rounded-xl border border-stone-200 bg-white p-2 text-center shadow-sm">
+                        <img src={idCardFront} alt="Mặt trước CCCD" className="h-36 w-full rounded-lg object-contain bg-stone-100" />
+                        <div className="mt-2 flex items-center justify-between px-1">
+                          <span className="text-xs text-green-700 font-medium flex items-center gap-1">
+                            <CheckCircle2 className="size-3.5" /> Đã tải ảnh mặt trước
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setIdCardFront(null)}
+                            className="text-xs text-red-600 hover:text-red-700 font-medium hover:underline"
+                          >
+                            Chọn lại
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <label className="flex h-36 cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-stone-300 bg-white p-4 transition-colors hover:border-amber-500 hover:bg-amber-50/30">
+                        <Upload className="size-6 text-amber-600 mb-2" />
+                        <span className="text-xs font-semibold text-stone-700">Tải ảnh mặt trước CCCD</span>
+                        <span className="text-[10px] text-stone-400 mt-1">Ảnh chụp rõ nét 4 góc (tối đa 8MB)</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => handleImageUpload(e, "front")}
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  {/* Mặt sau */}
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-semibold text-stone-800">Ảnh mặt sau CCCD *</Label>
+                    {idCardBack ? (
+                      <div className="relative rounded-xl border border-stone-200 bg-white p-2 text-center shadow-sm">
+                        <img src={idCardBack} alt="Mặt sau CCCD" className="h-36 w-full rounded-lg object-contain bg-stone-100" />
+                        <div className="mt-2 flex items-center justify-between px-1">
+                          <span className="text-xs text-green-700 font-medium flex items-center gap-1">
+                            <CheckCircle2 className="size-3.5" /> Đã tải ảnh mặt sau
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setIdCardBack(null)}
+                            className="text-xs text-red-600 hover:text-red-700 font-medium hover:underline"
+                          >
+                            Chọn lại
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <label className="flex h-36 cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-stone-300 bg-white p-4 transition-colors hover:border-amber-500 hover:bg-amber-50/30">
+                        <Upload className="size-6 text-amber-600 mb-2" />
+                        <span className="text-xs font-semibold text-stone-700">Tải ảnh mặt sau CCCD</span>
+                        <span className="text-[10px] text-stone-400 mt-1">Ảnh chụp rõ phần vân tay, ngày cấp</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => handleImageUpload(e, "back")}
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div className="rounded-xl border border-green-200 bg-green-50/40 p-4 space-y-4">
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900">Thông tin ngân hàng &amp; Mã số thuế</h3>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Dùng để Admin đối soát và chuyển tiền thanh toán từ các đơn hàng hoàn tất. Thông tin được bảo mật và chỉ Admin có quyền xem.
+                  </p>
+                </div>
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div>
+                    <Label className="text-xs font-semibold text-stone-800">Họ tên chủ tài khoản ngân hàng *</Label>
+                    <Input
+                      value={bankAccountName}
+                      onChange={(e) => setBankAccountName(e.target.value)}
+                      placeholder="NGUYEN VAN A"
+                      className="h-11 mt-1 bg-white"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs font-semibold text-stone-800">Tên ngân hàng *</Label>
+                    <Input
+                      value={bankName}
+                      onChange={(e) => setBankName(e.target.value)}
+                      placeholder="Vietcombank / MB Bank / BIDV..."
+                      className="h-11 mt-1 bg-white"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs font-semibold text-stone-800">Số tài khoản ngân hàng *</Label>
+                    <Input
+                      value={bankAccountNo}
+                      onChange={(e) => setBankAccountNo(e.target.value)}
+                      placeholder="Nhập số tài khoản"
+                      className="h-11 mt-1 bg-white font-mono"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs font-semibold text-stone-800">Mã số thuế *</Label>
+                    <Input
+                      value={taxId}
+                      onChange={(e) => setTaxId(e.target.value)}
+                      placeholder="10 hoặc 13 chữ số"
+                      className="h-11 mt-1 bg-white font-mono"
+                      required
+                    />
+                  </div>
+                </div>
+              </div>
               {!isExistingCustomer && <div>
                 <Label>Mật khẩu *</Label>
-                <Input name="password" type="password" placeholder="Ít nhất 8 ký tự" className="h-11 mt-1" required minLength={8} />
+                <PasswordInput name="password" autoComplete="new-password" placeholder="Ít nhất 8 ký tự" className="h-11" wrapperClassName="mt-1" required minLength={8} />
               </div>}
               {!isExistingCustomer && <div>
                 <Label>Xác nhận mật khẩu *</Label>
-                <Input name="confirmPassword" type="password" placeholder="Nhập lại mật khẩu" className="h-11 mt-1" required minLength={8} />
+                <PasswordInput name="confirmPassword" autoComplete="new-password" placeholder="Nhập lại mật khẩu" className="h-11" wrapperClassName="mt-1" required minLength={8} />
               </div>}
             </div>
 
@@ -451,8 +784,14 @@ export function SellerAgreementPage() {
   const [isRegistering, setIsRegistering] = useState(false);
   const [registrationError, setRegistrationError] = useState("");
   const [hasBuyerSession, setHasBuyerSession] = useState(false);
+  const [sellerDraft, setSellerDraft] = useState<Record<string, any> | null>(null);
+
   useEffect(() => {
     const timer = window.setTimeout(() => setHasBuyerSession(Boolean(getAuthToken())), 0);
+    const raw = typeof window !== "undefined" ? window.sessionStorage.getItem("agrismart_seller_signup_draft") : null;
+    if (raw) {
+      try { setSellerDraft(JSON.parse(raw)); } catch {}
+    }
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -467,9 +806,27 @@ export function SellerAgreementPage() {
     if (!draft) { setRegistrationError("Không tìm thấy thông tin đăng ký. Vui lòng nhập lại thông tin."); return; }
     setIsRegistering(true);
     try {
-      const details = JSON.parse(draft) as { name: string; phone: string; email: string; password: string; farm_name: string; farm_address: string; mode?: string };
+      const details = JSON.parse(draft) as {
+        name: string; phone: string; email: string; password: string;
+        farm_name: string; farm_address: string;
+        citizen_id?: string; citizen_card_date?: string;
+        id_card_front_url?: string; id_card_back_url?: string;
+        bank_account_name: string; bank_name: string; bank_account_no: string; tax_id: string;
+        mode?: string;
+      };
       if (details.mode === "existing-customer") {
-        await onboardSellerApi({ farm_name: details.farm_name, farm_address: details.farm_address });
+        await onboardSellerApi({
+          farm_name: details.farm_name,
+          farm_address: details.farm_address,
+          citizen_id: details.citizen_id,
+          citizen_card_date: details.citizen_card_date,
+          id_card_front_url: details.id_card_front_url,
+          id_card_back_url: details.id_card_back_url,
+          bank_account_name: details.bank_account_name,
+          bank_name: details.bank_name,
+          bank_account_no: details.bank_account_no,
+          tax_id: details.tax_id,
+        });
       } else {
         await registerSellerApi(details);
         await loginApi(details.email, details.password);
@@ -501,46 +858,78 @@ export function SellerAgreementPage() {
           </button>
         </div>
 
-        <Card className="p-8 shadow-lg">
+        <Card className="p-6 sm:p-8 shadow-xl border-stone-200">
           <div className="flex items-center gap-3 mb-6">
             <div className="size-12 rounded-xl bg-amber-500 flex items-center justify-center text-white shadow-lg">
               <FileText className="size-6" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold">Thỏa thuận mua bán và hợp tác</h1>
-              <p className="text-sm text-stone-500">Dành cho Người bán · Phiên bản 2.0</p>
+              <h1 className="text-xl sm:text-2xl font-bold text-stone-900">Hợp đồng Hợp tác Kinh doanh & Mở gian hàng</h1>
+              <p className="text-xs sm:text-sm text-stone-500">Văn bản pháp lý điện tử chính quy · Phiên bản 2.0</p>
             </div>
           </div>
 
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 mb-6">
-            <div className="flex items-start gap-2">
+            <div className="flex items-start gap-2.5">
               <ShieldCheck className="size-5 text-amber-600 shrink-0 mt-0.5" />
-              <p className="text-sm text-stone-700">
-                Sau khi đăng ký, gian hàng sẽ chờ admin duyệt và chỉ được đăng bán khi được chấp thuận. Hệ thống hiện chưa cấu hình thu phí nền tảng hoặc đối soát lợi nhuận.
-              </p>
+              <div className="text-xs sm:text-sm text-stone-700 leading-relaxed">
+                Sau khi xác nhận hợp đồng và hoàn tất tạo gian hàng, hồ sơ định danh CCCD và thông tin trang trại của bạn sẽ được Ban Quản trị sàn duyệt trong vòng 24 giờ. Vui lòng đọc kỹ các điều khoản dưới đây trước khi ký xác nhận.
+              </div>
             </div>
           </div>
 
-          <div className="space-y-6 max-h-[500px] overflow-y-auto pr-2">
-            {sellerAgreementSections.map((s, i) => (
-              <div key={i} className="border-l-4 border-amber-400 pl-4">
-                <h3 className="font-bold text-base mb-2">{i + 1}. {s.title}</h3>
-                <p className="text-sm text-stone-600 leading-relaxed">{s.content}</p>
+          {/* Attached CCCD preview */}
+          {sellerDraft && (sellerDraft.id_card_front_url || sellerDraft.id_card_back_url) && (
+            <div className="mb-6 rounded-xl border border-stone-200 bg-stone-50 p-4 shadow-sm">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-stone-600 mb-2">Ảnh Căn cước công dân (CCCD) đính kèm hồ sơ</h2>
+              <div className="flex flex-wrap gap-4 items-center">
+                {sellerDraft.id_card_front_url && (
+                  <div className="text-center">
+                    <img src={sellerDraft.id_card_front_url} alt="Mặt trước CCCD" className="h-20 w-32 rounded-lg border object-cover bg-white shadow-sm" />
+                    <span className="text-[11px] font-medium text-stone-600 mt-1 block">Mặt trước CCCD</span>
+                  </div>
+                )}
+                {sellerDraft.id_card_back_url && (
+                  <div className="text-center">
+                    <img src={sellerDraft.id_card_back_url} alt="Mặt sau CCCD" className="h-20 w-32 rounded-lg border object-cover bg-white shadow-sm" />
+                    <span className="text-[11px] font-medium text-stone-600 mt-1 block">Mặt sau CCCD</span>
+                  </div>
+                )}
+                <div className="text-xs text-stone-500 max-w-xs">
+                  <p><strong>Số CCCD:</strong> <span className="font-mono font-bold text-amber-900">{sellerDraft.citizen_id || "Chưa nhập"}</span></p>
+                  <p><strong>Ngày cấp:</strong> {sellerDraft.citizen_card_date ? new Date(sellerDraft.citizen_card_date).toLocaleDateString("vi-VN") : "Chưa chọn"}</p>
+                  <p className="text-[11px] text-emerald-700 mt-1">✓ Hình ảnh đã được nén tối ưu bảo mật để nộp hồ sơ.</p>
+                </div>
               </div>
-            ))}
+            </div>
+          )}
+
+          {/* Formal Contract Document */}
+          <div className="max-h-[620px] overflow-y-auto rounded-xl border border-stone-300 bg-stone-100/60 p-2 sm:p-4 mb-6 shadow-inner">
+            <SellerContractDocument
+              partyB={{
+                name: sellerDraft?.name,
+                farmName: sellerDraft?.farm_name,
+                phone: sellerDraft?.phone,
+                email: sellerDraft?.email,
+                citizenId: sellerDraft?.citizen_id,
+                citizenCardDate: sellerDraft?.citizen_card_date,
+                farmAddress: sellerDraft?.farm_address,
+              }}
+            />
           </div>
 
-          <div className="mt-8 pt-6 border-t border-stone-200">
+          <div className="pt-4 border-t border-stone-200">
             {registrationError && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{registrationError}</p>}
-            <label className="flex items-start gap-3 cursor-pointer mb-4">
+            <label className="flex items-start gap-3 cursor-pointer mb-5 p-3 rounded-lg hover:bg-stone-50 transition-colors">
               <Checkbox
                 checked={agreed}
                 onCheckedChange={(v) => setAgreed(v === true)}
-                className="mt-1"
+                className="mt-0.5 size-5"
               />
-              <span className="text-sm text-stone-700">
-                Tôi đã đọc và đồng ý với <strong>Thỏa thuận hợp tác</strong> của AgriSmart AI. 
-                Tôi cam kết tuân thủ các điều khoản và cung cấp thông tin chính xác.
+              <span className="text-xs sm:text-sm text-stone-700 leading-relaxed select-none">
+                Tôi xác nhận đã đọc kỹ, hiểu rõ và hoàn toàn đồng ý với toàn bộ nội dung của <strong>Hợp đồng Hợp tác Kinh doanh và Cung ứng Dịch vụ Sàn TMĐT AgriSmart</strong>. 
+                Tôi cam kết chịu trách nhiệm pháp lý về tính xác thực của thông tin định danh Căn cước công dân và chất lượng nông sản cung cấp trên gian hàng.
               </span>
             </label>
 
@@ -548,9 +937,9 @@ export function SellerAgreementPage() {
               size="lg"
               disabled={!agreed || isRegistering}
               onClick={completeRegistration}
-              className="w-full h-12 bg-amber-500 hover:bg-amber-600 disabled:opacity-40 disabled:cursor-not-allowed shadow-lg"
+              className="w-full h-12 bg-amber-500 hover:bg-amber-600 disabled:opacity-40 disabled:cursor-not-allowed shadow-lg font-semibold text-base"
             >
-              {isRegistering ? "Đang tạo gian hàng…" : agreed ? "Hoàn tất tạo gian hàng" : "Vui lòng đồng ý để tiếp tục"}
+              {isRegistering ? "Đang gửi hồ sơ và khởi tạo gian hàng…" : agreed ? "Ký điện tử & Hoàn tất tạo gian hàng" : "Vui lòng tích đồng ý điều khoản để tiếp tục"}
               <ArrowRight className="size-4 ml-2" />
             </Button>
           </div>
@@ -599,7 +988,7 @@ export function BuyerSignupPage() {
               <ShoppingCart className="size-6" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold">Mua nông sản an tâm cùng AgriSmart AI</h1>
+              <h1 className="text-2xl font-bold">Mua nông sản an tâm cùng AgriSmart</h1>
               <p className="text-sm text-stone-500">Đăng ký tài khoản người mua</p>
             </div>
           </div>
@@ -636,11 +1025,11 @@ export function BuyerSignupPage() {
               </div>
               <div>
                 <Label>Mật khẩu *</Label>
-                <Input type="password" value={signup.password} onChange={(event) => setSignup({ ...signup, password: event.target.value })} placeholder="Ít nhất 8 ký tự" className="h-11 mt-1" required minLength={8} />
+                <PasswordInput autoComplete="new-password" value={signup.password} onChange={(event) => setSignup({ ...signup, password: event.target.value })} placeholder="Ít nhất 8 ký tự" className="h-11" wrapperClassName="mt-1" required minLength={8} />
               </div>
               <div>
                 <Label>Xác nhận mật khẩu *</Label>
-                <Input type="password" value={signup.confirmPassword} onChange={(event) => setSignup({ ...signup, confirmPassword: event.target.value })} placeholder="Nhập lại mật khẩu" className="h-11 mt-1" required minLength={8} />
+                <PasswordInput autoComplete="new-password" value={signup.confirmPassword} onChange={(event) => setSignup({ ...signup, confirmPassword: event.target.value })} placeholder="Nhập lại mật khẩu" className="h-11" wrapperClassName="mt-1" required minLength={8} />
               </div>
             </div>
 
@@ -656,13 +1045,23 @@ export function BuyerSignupPage() {
 }
 
 // ============================================
-// BUYER AGREEMENT - kèm hệ thống uy tín
+// BUYER AGREEMENT - Hợp đồng dịch vụ & bảo vệ người tiêu dùng
 // ============================================
 export function BuyerAgreementPage() {
   const navigate = useNav((s) => s.navigate);
   const [agreed, setAgreed] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
   const [registrationError, setRegistrationError] = useState("");
+  const [buyerDraft, setBuyerDraft] = useState<{ name: string; phone: string; email: string; password: string } | null>(null);
+
+  useEffect(() => {
+    const raw = typeof window !== "undefined" ? window.sessionStorage.getItem("agrismart_signup_draft") : null;
+    if (raw) {
+      try {
+        setBuyerDraft(JSON.parse(raw));
+      } catch {}
+    }
+  }, []);
 
   const completeRegistration = async () => {
     setRegistrationError("");
@@ -685,16 +1084,6 @@ export function BuyerAgreementPage() {
     }
   };
 
-  const sections = [
-    { title: "1. Quyền của người mua", content: "Người mua có thể xem thông tin do gian hàng cung cấp, đặt hàng, theo dõi trạng thái và gửi khiếu nại trong hệ thống." },
-    { title: "2. Nghĩa vụ của người mua", content: "Cung cấp thông tin liên hệ và địa chỉ giao chính xác; thanh toán theo phương thức đã chọn; phối hợp khi người bán liên hệ xử lý đơn." },
-    { title: "3. Sử dụng thông tin", content: "Thông tin tài khoản và giao nhận được dùng để vận hành tài khoản, xử lý đơn và hỗ trợ giao hàng. Dữ liệu chỉ được chia sẻ khi cần cho các mục đích này hoặc theo quy định pháp luật." },
-    { title: "4. Phương thức thanh toán", content: "Hiện hỗ trợ thanh toán khi nhận hàng (COD) và chuyển khoản thủ công theo thông tin ngân hàng hiển thị ở bước thanh toán. Chuyển khoản cần được quản trị viên đối soát; hệ thống chưa kết nối API ngân hàng để tự xác nhận." },
-    { title: "5. Khiếu nại và đổi trả", content: "Khi có vấn đề, người mua có thể gửi khiếu nại kèm mô tả và đường dẫn bằng chứng. Hệ thống hiện chưa cấu hình thời hạn đổi trả, mức hoàn tiền hoặc quy trình hoàn tiền tự động; kết quả cần được các bên xử lý và xác nhận." },
-    { title: "6. Quy trình xử lý khi sản phẩm có vấn đề", content: "Khiếu nại được lưu để các bên có thể xem xét. Việc xác minh, đổi hàng hoặc hoàn tiền hiện cần xử lý thủ công; gửi khiếu nại không đồng nghĩa với việc yêu cầu đã được chấp thuận." },
-    { title: "7. Đánh giá", content: "Người mua có thể gửi đánh giá cho sản phẩm trong đơn đã hoàn tất. Đánh giá được lưu cùng tài khoản và đơn hàng liên quan." },
-  ];
-
   return (
     <div className="min-h-screen bg-stone-100 py-8 px-4">
       <div className="max-w-3xl mx-auto">
@@ -702,45 +1091,50 @@ export function BuyerAgreementPage() {
           onClick={() => navigate("buyer-signup")}
           className="flex items-center gap-2 text-sm text-stone-500 hover:text-green-600 mb-4"
         >
-          <ArrowLeft className="size-4" /> Quay lại
+          <ArrowLeft className="size-4" /> Quay lại chỉnh thông tin
         </button>
 
-        <Card className="p-8 shadow-lg">
+        <Card className="p-6 sm:p-8 shadow-xl border-stone-200">
           <div className="flex items-center gap-3 mb-6">
             <div className="size-12 rounded-xl bg-green-600 flex items-center justify-center text-white shadow-lg">
               <ShieldCheck className="size-6" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold">Thỏa thuận mua hàng & chính sách bảo vệ người mua</h1>
-              <p className="text-sm text-stone-500">AgriSmart AI</p>
+              <h1 className="text-xl sm:text-2xl font-bold text-stone-900">Hợp đồng Dịch vụ Mua sắm & Bảo vệ Người tiêu dùng</h1>
+              <p className="text-xs sm:text-sm text-stone-500">Văn bản pháp lý điện tử chính quy · Phiên bản 2.0</p>
             </div>
           </div>
 
-          <div className="space-y-6 max-h-[450px] overflow-y-auto pr-2 mb-6">
-            {sections.map((s, i) => (
-              <div key={i} className="border-l-4 border-green-500 pl-4">
-                <h3 className="font-bold text-base mb-2">{s.title}</h3>
-                <p className="text-sm text-stone-600 leading-relaxed">{s.content}</p>
+          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 mb-6">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="size-5 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="text-xs sm:text-sm text-stone-700 leading-relaxed">
+                Chào mừng bạn đến với Hệ sinh thái Nông sản sạch AgriSmart! Để bảo vệ quyền lợi người tiêu dùng và cam kết nguồn gốc nông sản minh bạch, vui lòng đọc kỹ văn bản Hợp đồng điện tử dưới đây trước khi hoàn tất đăng ký tài khoản.
               </div>
-            ))}
+            </div>
           </div>
 
-          <div className="mb-6 rounded-2xl border border-green-200 bg-green-50 p-5">
-            <h3 className="font-bold text-base">Lịch sử giao dịch</h3>
-            <p className="mt-2 text-sm text-stone-600">Đơn mua, trạng thái hoàn tất và đánh giá sẽ được ghi nhận từ hoạt động thực tế sau khi bạn sử dụng tài khoản.</p>
+          {/* Formal Contract Document */}
+          <div className="max-h-[620px] overflow-y-auto rounded-xl border border-stone-300 bg-stone-100/60 p-2 sm:p-4 mb-6 shadow-inner">
+            <BuyerContractDocument
+              partyB={{
+                name: buyerDraft?.name,
+                phone: buyerDraft?.phone,
+                email: buyerDraft?.email,
+              }}
+            />
           </div>
 
-          <div className="pt-6 border-t border-stone-200">
+          <div className="pt-4 border-t border-stone-200">
             {registrationError && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{registrationError}</p>}
-            <label className="flex items-start gap-3 cursor-pointer mb-4">
+            <label className="flex items-start gap-3 cursor-pointer mb-5 p-3 rounded-lg hover:bg-stone-50 transition-colors">
               <Checkbox
                 checked={agreed}
                 onCheckedChange={(v) => setAgreed(v === true)}
-                className="mt-1"
+                className="mt-0.5 size-5"
               />
-              <span className="text-sm text-stone-700">
-                Tôi đã đọc và đồng ý với <strong>Thỏa thuận mua hàng</strong> và 
-                <strong> Chính sách bảo vệ người mua</strong> của AgriSmart AI.
+              <span className="text-xs sm:text-sm text-stone-700 leading-relaxed select-none">
+                Tôi xác nhận đã đọc kỹ, hiểu rõ và hoàn toàn đồng ý với toàn bộ nội dung của <strong>Hợp đồng Điện tử Dịch vụ Mua sắm và Thỏa thuận Bảo vệ Quyền lợi Người tiêu dùng</strong> của AgriSmart. Tôi cam kết thực hiện giao dịch mua bán văn minh và trung thực.
               </span>
             </label>
 
@@ -748,9 +1142,9 @@ export function BuyerAgreementPage() {
               size="lg"
               disabled={!agreed || isRegistering}
               onClick={completeRegistration}
-              className="w-full h-12 bg-green-600 hover:bg-green-700 disabled:opacity-40 disabled:cursor-not-allowed shadow-lg"
+              className="w-full h-12 bg-green-600 hover:bg-green-700 disabled:opacity-40 disabled:cursor-not-allowed shadow-lg font-semibold text-base"
             >
-              {isRegistering ? "Đang tạo tài khoản…" : agreed ? "Hoàn tất đăng ký và bắt đầu mua sắm" : "Vui lòng đồng ý để tiếp tục"}
+              {isRegistering ? "Đang tạo tài khoản và kích hoạt…" : agreed ? "Ký điện tử & Hoàn tất tạo tài khoản mua sắm" : "Vui lòng tích đồng ý điều khoản để tiếp tục"}
               <ArrowRight className="size-4 ml-2" />
             </Button>
           </div>

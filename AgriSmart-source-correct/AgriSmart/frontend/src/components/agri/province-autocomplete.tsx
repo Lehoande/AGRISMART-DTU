@@ -17,14 +17,14 @@ type UnitAutocompleteProps = {
   label: string;
 };
 
-const normalize = (value: string) => value.replace(/^(tỉnh|thành phố)\s+/i, "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLocaleLowerCase("vi").trim();
+const normalize = (value: string) => value.replace(/^(tỉnh|thành phố|tp\.?)\s*/i, "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLocaleLowerCase("vi").trim();
 
 function UnitAutocomplete({ id, value, options, onChange, placeholder, className, required, maxLength, disabled, label }: UnitAutocompleteProps) {
   const [isOpen, setIsOpen] = useState(false);
   const query = normalize(value);
   const suggestions = query
-    ? options.filter((option) => normalize(option.name).includes(query)).slice(0, 10)
-    : options.slice(0, 10);
+    ? options.filter((option) => normalize(option.name).includes(query)).slice(0, 50)
+    : options.slice(0, 50);
 
   return (
     <div className="relative">

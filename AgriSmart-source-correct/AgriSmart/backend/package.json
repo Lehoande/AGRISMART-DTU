@@ -8,7 +8,7 @@
     "migrate": "node src/migrate.js",
     "seed": "node src/seed.js",
     "seed:demo": "node src/seed-demo.js",
-    "test": "node --test tests/unit/orderStatus.test.js",
+    "test": "node --test tests/unit/orderStatus.test.js tests/unit/promotionDiscount.test.js tests/unit/loyaltyPoints.test.js tests/unit/refundAmounts.test.js tests/unit/sellerSettlement.test.js tests/unit/smsVerification.test.js tests/unit/ghnTracking.test.js tests/unit/ghnShipping.test.js tests/unit/sepayRefund.test.js",
     "test:concurrency": "node tests/concurrency.test.js"
   },
   "dependencies": {

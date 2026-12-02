@@ -21,6 +21,8 @@ import { mapApiProduct } from "@/lib/product-mapper";
 
 type Tab = "all" | "organic" | "ocop" | "vietgap" | "globalgap";
 
+const normalizeSearch = (value: string) => value.toLocaleLowerCase("vi").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").trim();
+
 const certs = [
   { id: "organic", label: "ORGANIC", desc: "Người bán khai báo", className: "badge-organic" },
   { id: "vietgap", label: "VietGAP", desc: "Người bán khai báo", className: "badge-vietgap" },
@@ -30,14 +32,18 @@ const certs = [
 
 export function BuyerProductsPage() {
   const initialCategory = useNav((s) => s.selectedCategory);
+  const initialSearchQuery = useNav((s) => s.selectedSearchQuery);
+  const saveSearchQuery = useNav((s) => s.setSearchQuery);
   const navigate = useNav((s) => s.navigate);
   const [activeTab, setActiveTab] = useState<Tab>("all");
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(initialCategory);
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(
+    initialCategory === "raucu" ? "rau-cu" : initialCategory === "traicay" ? "trai-cay" : initialCategory === "nongsan" ? null : initialCategory,
+  );
   const [selectedRegions, setSelectedRegions] = useState<string[]>([]);
   const [selectedCerts, setSelectedCerts] = useState<string[]>([]);
   const [maxPrice, setMaxPrice] = useState<number | null>(null);
   const [sortBy, setSortBy] = useState<"popular" | "price-asc" | "price-desc" | "new">("popular");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [catalogProducts, setCatalogProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<ApiCategory[]>([]);
   const [loading, setLoading] = useState(true);
@@ -56,20 +62,24 @@ export function BuyerProductsPage() {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => { setSearchQuery(initialSearchQuery); }, [initialSearchQuery]);
+
   const filtered = useMemo(() => {
     let result = [...catalogProducts];
-    if (selectedCategory) result = result.filter((p) => p.category === selectedCategory);
+    if (selectedCategory) result = result.filter((p) => p.categorySlug === selectedCategory);
     if (activeTab !== "all") result = result.filter((p) => p.cert === activeTab);
     if (selectedRegions.length > 0) result = result.filter((p) => selectedRegions.includes(p.regionLabel));
     if (selectedCerts.length > 0) result = result.filter((p) => selectedCerts.includes(p.cert));
     if (maxPrice !== null) result = result.filter((p) => p.price <= maxPrice);
     if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
+      const q = normalizeSearch(searchQuery);
       result = result.filter(
         (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.desc.toLowerCase().includes(q) ||
-          p.seller.toLowerCase().includes(q)
+          normalizeSearch(p.name).includes(q) ||
+          normalizeSearch(p.desc).includes(q) ||
+          normalizeSearch(p.seller).includes(q) ||
+          normalizeSearch(p.categoryLabel).includes(q) ||
+          normalizeSearch(p.regionLabel).includes(q)
       );
     }
 
@@ -94,6 +104,7 @@ export function BuyerProductsPage() {
     setSelectedCerts([]);
     setMaxPrice(null);
     setSearchQuery("");
+    saveSearchQuery("");
   };
 
   return (
@@ -115,7 +126,7 @@ export function BuyerProductsPage() {
             <span className="text-green-600 font-bold text-xs uppercase tracking-wider">
               Nông sản & Trái cây
             </span>
-            <h1 className="text-3xl font-bold">Tất cả sản phẩm</h1>
+            <h1 className="text-3xl font-bold">{searchQuery.trim() ? `Kết quả tìm kiếm: “${searchQuery.trim()}”` : "Tất cả sản phẩm"}</h1>
             <p className="text-sm text-stone-500 mt-1">
               Sản phẩm do các gian hàng đăng bán; thông tin truy xuất do người bán cung cấp.
             </p>
@@ -161,7 +172,7 @@ export function BuyerProductsPage() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-stone-400" />
               <Input
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => { setSearchQuery(e.target.value); saveSearchQuery(e.target.value); }}
                 placeholder="Tìm sản phẩm..."
                 className="pl-10 h-10"
               />
@@ -179,20 +190,17 @@ export function BuyerProductsPage() {
                 >
                   Tất cả danh mục
                 </button>
-                {categories.map((c) => {
-                  const categoryKey = c.slug.includes("rau") ? "raucu" : c.slug.includes("trai") ? "traicay" : "nongsan";
-                  return (
+                {categories.map((c) => (
                   <button
                     key={c.slug}
-                    onClick={() => setSelectedCategory(categoryKey)}
+                    onClick={() => setSelectedCategory(c.slug)}
                     className={`block w-full text-left px-2 py-1.5 rounded-lg transition ${
-                      selectedCategory === categoryKey ? "bg-green-50 text-green-700 font-semibold" : "hover:bg-stone-50"
+                      selectedCategory === c.slug ? "bg-green-50 text-green-700 font-semibold" : "hover:bg-stone-50"
                     }`}
                   >
                     {c.name}
                   </button>
-                  );
-                })}
+                ))}
               </div>
             </div>
 
@@ -266,6 +274,12 @@ export function BuyerProductsPage() {
               Hiển thị <span className="font-bold text-stone-900">{filtered.length}</span> / {catalogProducts.length} sản phẩm
               </p>
               <div className="flex items-center gap-2">
+                <label className="text-xs text-stone-500">Danh mục:
+                  <select aria-label="Lọc sản phẩm theo danh mục" value={selectedCategory || ""} onChange={(e) => setSelectedCategory(e.target.value || null)} className="ml-1 max-w-36 rounded-lg border border-stone-200 bg-white px-2 py-1.5 text-xs font-semibold text-stone-800 focus:outline-none focus:ring-2 focus:ring-green-500 sm:max-w-none">
+                    <option value="">Tất cả</option>
+                    {categories.map((category) => <option key={category.id} value={category.slug}>{category.name}</option>)}
+                  </select>
+                </label>
                 <span className="text-xs text-stone-500">Sắp xếp:</span>
                 <select
                   value={sortBy}
@@ -287,7 +301,7 @@ export function BuyerProductsPage() {
                   className="bg-green-100 text-green-700 cursor-pointer"
                   onClick={() => setSelectedCategory(null)}
                 >
-                  {categories.find((c) => (c.slug.includes("rau") ? "raucu" : c.slug.includes("trai") ? "traicay" : "nongsan") === selectedCategory)?.name} ✕
+                  {categories.find((c) => c.slug === selectedCategory)?.name} ✕
                 </Badge>
               </div>
             )}

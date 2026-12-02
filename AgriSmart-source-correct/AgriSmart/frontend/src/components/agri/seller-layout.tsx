@@ -9,7 +9,6 @@ import {
   DollarSign,
   Headphones,
   Star,
-  Cpu,
   User,
   FileText,
   Settings,
@@ -20,6 +19,7 @@ import {
   Bell,
   LogOut,
 } from "lucide-react";
+import { BuyerSellerChatButton } from "@/components/agri/buyer-seller-chat";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -34,7 +34,6 @@ const sidebarItems: { label: string; page: PageId; icon: typeof LayoutDashboard 
   { label: "Doanh thu", page: "seller-revenue", icon: DollarSign },
   { label: "Khiếu nại", page: "seller-complaints", icon: Headphones },
   { label: "Đánh giá", page: "seller-reviews", icon: Star },
-  { label: "AI hỗ trợ", page: "seller-ai-center", icon: Cpu },
   { label: "Hồ sơ người bán", page: "seller-profile", icon: User },
   { label: "Thỏa thuận", page: "seller-agreement-view", icon: FileText },
   { label: "Cài đặt", page: "seller-settings", icon: Settings },
@@ -73,13 +72,14 @@ export function SellerLayout({ children }: { children: React.ReactNode }) {
           </div>
           <div>
             <div className="font-extrabold text-base leading-none">
-              Agri<span className="text-amber-400">Smart</span> AI
+              Agri<span className="text-amber-400">Smart</span>
             </div>
             <div className="text-[10px] text-green-300 mt-0.5">Seller Center</div>
           </div>
         </div>
 
         <nav className="flex-1 overflow-y-auto py-3">
+          <BuyerSellerChatButton variant="ghost" className="w-full justify-start rounded-none px-5 text-green-100 hover:bg-green-800 hover:text-white">Tin nhắn</BuyerSellerChatButton>
           {sidebarItems.map((item, i) => {
             const isActive = currentPage === item.page;
             const badgeCount = menuCounts[item.page] || 0;
@@ -107,13 +107,15 @@ export function SellerLayout({ children }: { children: React.ReactNode }) {
         </nav>
 
         <div className="p-3 border-t border-green-800 space-y-2">
-          <button
-            onClick={() => navigate("buyer-home")}
+          <a
+            href="/?view=buyer"
+            target="_blank"
+            rel="noopener noreferrer"
             className="w-full flex items-center gap-3 px-3 py-2.5 text-sm font-bold text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 rounded-lg transition"
           >
             <ArrowLeftRight className="size-4" />
             Chuyển sang Người mua
-          </button>
+          </a>
           <button
             onClick={() => { logoutApi(); navigate("login"); }}
             className="w-full flex items-center gap-3 px-3 py-2.5 text-sm text-green-200 hover:bg-green-800 rounded-lg transition"
@@ -149,7 +151,7 @@ export function SellerLayout({ children }: { children: React.ReactNode }) {
                   </div>
                   <div>
                     <div className="font-extrabold text-base leading-none">
-                      Agri<span className="text-amber-400">Smart</span> AI
+                      Agri<span className="text-amber-400">Smart</span>
                     </div>
                     <div className="text-[10px] text-green-300 mt-0.5">Seller Center</div>
                   </div>
@@ -187,16 +189,16 @@ export function SellerLayout({ children }: { children: React.ReactNode }) {
                 })}
               </nav>
               <div className="p-3 border-t border-green-800 space-y-2">
-                <button
-                  onClick={() => {
-                    navigate("buyer-home");
-                    setMobileOpen(false);
-                  }}
+                <a
+                  href="/?view=buyer"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setMobileOpen(false)}
                   className="w-full flex items-center gap-3 px-3 py-2.5 text-sm font-bold text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 rounded-lg transition"
                 >
                   <ArrowLeftRight className="size-4" />
                   Chuyển sang Người mua
-                </button>
+                </a>
                 <button
                   onClick={() => {
                     logoutApi();
@@ -221,7 +223,8 @@ export function SellerLayout({ children }: { children: React.ReactNode }) {
           <button onClick={() => setMobileOpen(true)} className="p-2">
             <Menu className="size-5" />
           </button>
-          <div className="font-bold text-sm">AgriSmart AI</div>
+          <div className="font-bold text-sm">AgriSmart</div>
+          <BuyerSellerChatButton size="icon" variant="ghost" aria-label="Tin nhắn" className="text-green-800" />
           <button className="p-2">
             <Bell className="size-5" />
           </button>

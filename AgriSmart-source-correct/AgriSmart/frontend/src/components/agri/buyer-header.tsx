@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, type FormEvent } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ShoppingCart,
@@ -20,6 +20,7 @@ import {
   Settings,
   ArrowLeftRight,
   Store,
+  LogOut,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,15 +33,18 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { useCart } from "@/lib/cart-store";
+import { QuantityControl } from "@/components/agri/quantity-control";
 import { useNav, type PageId } from "@/lib/nav-store";
 import { formatPrice } from "@/lib/agri-data";
-import { getAuthAvatar, getAuthToken, getMyProfile } from "@/lib/api-client";
+import { BuyerSellerChatButton } from "@/components/agri/buyer-seller-chat";
+import { getAuthAvatar, getAuthToken, getMyProfile, getNotifications, logoutApi, markAllNotificationsRead, markNotificationRead, type UserNotification } from "@/lib/api-client";
 
 const navItems: { label: string; page: PageId; icon?: typeof Sprout }[] = [
   { label: "Trang chủ", page: "buyer-home", icon: Home },
   { label: "Sản phẩm", page: "buyer-products", icon: Search },
   { label: "Đơn hàng", page: "buyer-orders", icon: ClipboardList },
-  { label: "AI AgriSmart", page: "buyer-ai-center", icon: Cpu },
+  { label: "Đã lưu", page: "buyer-saved" },
+  { label: "Cài đặt", page: "user-settings", icon: Settings },
 ];
 
 export function BuyerHeader() {
@@ -49,9 +53,23 @@ export function BuyerHeader() {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState("");
   const [accountRole, setAccountRole] = useState<string | null>(null);
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [searchValue, setSearchValue] = useState("");
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   const { items, isOpen, setOpen, removeItem, updateQuantity, getTotalPrice, getTotalItems } =
     useCart();
   const navigate = useNav((s) => s.navigate);
+  const selectedSearchQuery = useNav((s) => s.selectedSearchQuery);
+
+  useEffect(() => { setSearchValue(selectedSearchQuery); }, [selectedSearchQuery]);
+
+  const submitSearch = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    navigate("buyer-products", { searchQuery: searchValue.trim() });
+    setMobileOpen(false);
+  };
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 20);
@@ -66,15 +84,49 @@ export function BuyerHeader() {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const load = () => getNotifications().then((data) => { if (active) { setNotifications(data.items); setUnreadCount(Number(data.unread_count)); } }).catch(() => undefined);
+    void load();
+    const timer = window.setInterval(load, 30000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+
+  const openNotification = async (item: UserNotification) => {
+    if (!item.is_read) {
+      try { await markNotificationRead(item.id); setNotifications((all) => all.map((n) => n.id === item.id ? { ...n, is_read: true } : n)); setUnreadCount((count) => Math.max(0, count - 1)); } catch {}
+    }
+    setNotificationsOpen(false);
+    if (item.order_id) navigate("buyer-order-tracking", { orderId: String(item.order_id) });
+    else navigate("buyer-orders");
+  };
+
+  const markAllRead = async () => {
+    try { await markAllNotificationsRead(); setNotifications((all) => all.map((item) => ({ ...item, is_read: true }))); setUnreadCount(0); } catch {}
+  };
+
   const openSellerArea = () => navigate(accountRole === "seller" ? "seller-dashboard" : "seller-signup");
   const sellerAreaLabel = accountRole === "seller" ? "Trung tâm người bán" : "Tạo gian hàng";
 
   useEffect(() => {
-    const syncAvatar = () => setAvatarUrl(getAuthAvatar() || "");
-    syncAvatar();
-    window.addEventListener("agrismart-avatar-updated", syncAvatar);
-    return () => window.removeEventListener("agrismart-avatar-updated", syncAvatar);
+    const syncAuth = () => {
+      setIsLoggedIn(Boolean(getAuthToken()));
+      setAvatarUrl(getAuthAvatar() || "");
+    };
+    syncAuth();
+    window.addEventListener("agrismart-auth-updated", syncAuth);
+    window.addEventListener("agrismart-avatar-updated", syncAuth);
+    return () => {
+      window.removeEventListener("agrismart-auth-updated", syncAuth);
+      window.removeEventListener("agrismart-avatar-updated", syncAuth);
+    };
   }, []);
+
+  const handleLogout = () => {
+    logoutApi();
+    setAccountMenuOpen(false);
+    navigate("login");
+  };
 
   return (
     <>
@@ -113,7 +165,6 @@ export function BuyerHeader() {
             <div className="text-left">
               <span className="text-xl font-extrabold text-[#14532d] tracking-tight block leading-none">
                 Agri<span className="text-amber-500">Smart</span>
-                <span className="text-green-600 text-sm ml-1">AI</span>
               </span>
               <span className="text-[10px] text-stone-500 font-medium tracking-wider uppercase">
                 Nông Sản Minh Bạch
@@ -122,43 +173,28 @@ export function BuyerHeader() {
           </button>
 
           {/* Search Bar */}
-          <div className="flex-1 max-w-2xl relative hidden md:block">
+          <form onSubmit={submitSearch} role="search" className="flex-1 max-w-2xl relative hidden md:block">
             <div className="relative w-full">
               <Input
+                aria-label="Tìm kiếm sản phẩm"
+                value={searchValue}
+                onChange={(event) => setSearchValue(event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Escape") setSearchValue(""); }}
                 placeholder="Tìm sầu riêng, rau hữu cơ, gạo ST25..."
                 className="w-full pl-11 pr-28 py-2.5 rounded-full border-2 border-green-500/30 focus:border-green-600 focus:outline-none text-sm shadow-inner h-11 bg-white"
               />
               <Search className="absolute left-4 top-1/2 -translate-y-1/2 size-4 text-stone-400 pointer-events-none" />
-              <Button
-                size="sm"
-                onClick={() => navigate("buyer-products")}
-                className="absolute right-1 top-1/2 -translate-y-1/2 h-9 px-5 rounded-full bg-green-600 hover:bg-green-700"
-              >
+              <Button type="submit" size="sm" className="absolute right-1 top-1/2 -translate-y-1/2 h-9 px-5 rounded-full bg-green-600 hover:bg-green-700">
                 Tìm
               </Button>
             </div>
-          </div>
+          </form>
 
           {/* Actions */}
           <div className="flex items-center gap-3">
-            <button
-              onClick={() => navigate("buyer-ai-center")}
-              className="hidden md:flex items-center gap-2 p-2 text-stone-700 hover:text-green-600 hover:bg-green-50 rounded-xl transition"
-            >
-              <div className="size-8 rounded-full bg-purple-100 flex items-center justify-center text-purple-700">
-                <Cpu className="size-4" />
-              </div>
-              <span className="hidden lg:inline text-xs font-medium text-left">
-                <span className="block font-semibold">AI Center</span>
-                <span className="text-stone-400">Hỗ trợ AI</span>
-              </span>
-            </button>
 
-            <button className="hidden md:flex items-center gap-2 p-2 text-stone-700 hover:text-green-600 hover:bg-green-50 rounded-xl transition">
-              <div className="size-8 rounded-full bg-green-100 flex items-center justify-center text-green-700">
-                <Bell className="size-4" />
-              </div>
-            </button>
+            <BuyerSellerChatButton size="icon" variant="ghost" aria-label="Tin nhắn" className="text-green-800" />
+            <div className="relative hidden md:block"><button type="button" aria-label={`Thông báo${unreadCount ? `, ${unreadCount} chưa đọc` : ""}`} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen((open) => !open)} className="relative flex items-center gap-2 rounded-xl p-2 text-stone-700 transition hover:bg-green-50 hover:text-green-600"><div className="flex size-8 items-center justify-center rounded-full bg-green-100 text-green-700"><Bell className="size-4"/></div>{unreadCount > 0 && <span className="absolute -right-1 -top-1 grid min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">{unreadCount > 99 ? "99+" : unreadCount}</span>}</button>{notificationsOpen && <div className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-xl border bg-white shadow-xl"><div className="flex items-center justify-between border-b p-3"><b>Thông báo</b>{unreadCount > 0 && <button className="text-xs font-medium text-green-700" onClick={() => void markAllRead()}>Đọc tất cả</button>}</div><div className="max-h-96 overflow-auto">{notifications.length ? notifications.map((item) => <button key={item.id} onClick={() => void openNotification(item)} className={`block w-full border-b p-3 text-left hover:bg-stone-50 ${item.is_read ? "bg-white" : "bg-green-50"}`}><span className="block text-sm font-semibold">{item.title}</span><span className="mt-1 block text-xs text-stone-600">{item.message}</span><span className="mt-1 block text-[10px] text-stone-400">{new Date(item.created_at).toLocaleString("vi-VN")}</span></button>) : <p className="p-4 text-sm text-stone-500">Chưa có thông báo.</p>}</div></div>}</div>
 
             <div className="relative">
               <button
@@ -178,12 +214,32 @@ export function BuyerHeader() {
               </button>
               {accountMenuOpen && (
                 <div role="menu" className="absolute right-0 top-full z-50 mt-2 w-56 overflow-hidden rounded-xl border border-stone-200 bg-white p-1.5 shadow-xl">
-                  <button role="menuitem" type="button" onClick={() => { navigate("user-profile"); setAccountMenuOpen(false); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm text-stone-700 hover:bg-stone-50">
-                    <User className="size-4"/>Tài khoản của tôi
-                  </button>
-                  <button role="menuitem" type="button" onClick={() => { openSellerArea(); setAccountMenuOpen(false); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm font-semibold text-green-800 hover:bg-green-50">
-                    <Store className="size-4"/>{sellerAreaLabel}
-                  </button>
+                  {isLoggedIn ? (
+                    <>
+                      <button role="menuitem" type="button" onClick={() => { navigate("user-profile"); setAccountMenuOpen(false); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm text-stone-700 hover:bg-stone-50">
+                        <User className="size-4 text-stone-500"/>Tài khoản của tôi
+                      </button>
+                      <button role="menuitem" type="button" onClick={() => { navigate("user-settings"); setAccountMenuOpen(false); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm text-stone-700 hover:bg-stone-50">
+                        <Settings className="size-4 text-stone-500"/>Cài đặt
+                      </button>
+                      <button role="menuitem" type="button" onClick={() => { openSellerArea(); setAccountMenuOpen(false); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm font-semibold text-green-800 hover:bg-green-50">
+                        <Store className="size-4"/>{sellerAreaLabel}
+                      </button>
+                      <div className="my-1 border-t border-stone-100" />
+                      <button role="menuitem" type="button" onClick={handleLogout} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-red-50">
+                        <LogOut className="size-4 text-red-600"/>Đăng xuất
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button role="menuitem" type="button" onClick={() => { navigate("login"); setAccountMenuOpen(false); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm text-stone-700 hover:bg-stone-50">
+                        <User className="size-4"/>Đăng nhập
+                      </button>
+                      <button role="menuitem" type="button" onClick={() => { navigate("signup-role"); setAccountMenuOpen(false); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm font-semibold text-green-700 hover:bg-green-50">
+                        Đăng ký tài khoản
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -201,15 +257,12 @@ export function BuyerHeader() {
                   )}
                 </button>
               </SheetTrigger>
-              <SheetContent className="w-full sm:max-w-md p-0 flex flex-col">
+              <SheetContent className="w-full sm:max-w-md p-0 flex flex-col [&>button]:text-green-200 [&>button:hover]:text-white [&>button]:top-5 [&>button]:right-5">
                 <SheetHeader className="p-5 bg-[#14532d] text-white flex-row items-center justify-between space-y-0">
-                  <SheetTitle className="font-bold text-lg flex items-center gap-2">
+                  <SheetTitle className="font-bold text-lg flex items-center gap-2 text-white">
                     <ShoppingCart className="size-5 text-amber-400" />
                     Giỏ hàng ({getTotalItems()})
                   </SheetTitle>
-                  <button onClick={() => setOpen(false)} className="text-green-200 hover:text-white">
-                    <X className="size-5" />
-                  </button>
                 </SheetHeader>
 
                 {items.length === 0 ? (
@@ -258,20 +311,14 @@ export function BuyerHeader() {
                               <span className="text-xs text-green-700 font-bold">
                                 {formatPrice(item.product.price)}
                               </span>
-                              <div className="flex items-center gap-2 mt-1">
-                                <button
-                                  onClick={() => updateQuantity(item.product.id, item.quantity - 1)}
-                                  className="size-5 rounded bg-stone-100 hover:bg-stone-200 text-xs text-stone-600 flex items-center justify-center font-bold"
-                                >
-                                  −
-                                </button>
-                                <span className="text-xs font-semibold">{item.quantity}</span>
-                                <button
-                                  onClick={() => updateQuantity(item.product.id, item.quantity + 1)}
-                                  className="size-5 rounded bg-stone-100 hover:bg-stone-200 text-xs text-stone-600 flex items-center justify-center font-bold"
-                                >
-                                  +
-                                </button>
+                              <div className="flex items-center gap-2 mt-1.5">
+                                <QuantityControl
+                                  size="sm"
+                                  value={item.quantity}
+                                  max={Math.max(1, Math.floor(item.product.stock || 1))}
+                                  productName={item.product.name}
+                                  onChange={(nextQty) => updateQuantity(item.product.id, nextQty)}
+                                />
                               </div>
                             </div>
                             <div className="text-right">
@@ -344,11 +391,19 @@ export function BuyerHeader() {
           </div>
         </div>
 
+        <form onSubmit={submitSearch} role="search" className="md:hidden px-4 pb-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-stone-400"/>
+            <Input aria-label="Tìm kiếm sản phẩm" value={searchValue} onChange={(event) => setSearchValue(event.target.value)} placeholder="Tìm nông sản, rau củ, trái cây..." className="h-10 rounded-full border-stone-200 bg-stone-50 pl-10 pr-16"/>
+            <Button type="submit" size="sm" className="absolute right-1 top-1/2 h-8 -translate-y-1/2 rounded-full bg-green-600 px-4 hover:bg-green-700">Tìm</Button>
+          </div>
+        </form>
+
         {/* Desktop NAV */}
         <nav className="hidden lg:flex bg-white border-t border-stone-100">
           <div className="max-w-7xl mx-auto px-4 w-full flex items-center justify-between py-2">
             <div className="flex items-center gap-1">
-              {navItems.map((item, i) => (
+              {navItems.filter(item => item.page !== "buyer-saved" || accountRole === "customer").map((item, i) => (
                 <button
                   key={i}
                   onClick={() => navigate(item.page)}
@@ -387,15 +442,8 @@ export function BuyerHeader() {
             className="lg:hidden border-t border-stone-200 bg-white overflow-hidden sticky top-0 z-30"
           >
             <div className="px-4 py-4 space-y-3">
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-stone-400" />
-                <Input
-                  placeholder="Tìm nông sản..."
-                  className="pl-10 h-11 rounded-full bg-stone-50 border-0"
-                />
-              </div>
               <nav className="flex flex-col">
-                {navItems.map((item, i) => (
+                {navItems.filter(item => item.page !== "buyer-saved" || accountRole === "customer").map((item, i) => (
                   <button
                     key={i}
                     onClick={() => {
@@ -433,6 +481,18 @@ export function BuyerHeader() {
                   <ArrowLeftRight className="size-4" />
                   {sellerAreaLabel}
                 </button>
+                {isLoggedIn && (
+                  <button
+                    onClick={() => {
+                      handleLogout();
+                      setMobileOpen(false);
+                    }}
+                    className="flex items-center gap-2 px-3 py-3 text-sm font-semibold text-red-600 hover:bg-red-50 mt-1 rounded-lg border border-red-100"
+                  >
+                    <LogOut className="size-4 text-red-600" />
+                    Đăng xuất
+                  </button>
+                )}
               </nav>
             </div>
           </motion.div>

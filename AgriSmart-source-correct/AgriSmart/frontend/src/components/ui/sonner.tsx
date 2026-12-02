@@ -10,6 +10,11 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <Sonner
       theme={theme as ToasterProps["theme"]}
       className="toaster group"
+      position="top-right"
+      duration={2000}
+      toastOptions={{
+        duration: 2000,
+      }}
       style={
         {
           "--normal-bg": "var(--popover)",
