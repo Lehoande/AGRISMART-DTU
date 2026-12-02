@@ -1,0 +1,13 @@
+node_modules/
+.next/
+.venv/
+.env
+.env.*
+!.env.example
+!.env.local.example
+!.env.*.example
+*.log
+*.tsbuildinfo
+uploads/
+AgriSmart_Screenshots/
+AgriSmart_Full_Website_Screenshots.zip

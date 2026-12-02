@@ -2,17 +2,20 @@ const pool = require('../db');
 const AppError = require('../lib/AppError');
 const { canTransition, STATUS_VI } = require('./orderStatus');
 const { notifyUser, notifyLowStock } = require('./notificationService');
+const { maximumPoints, earnedPoints, pointValue, getBalance, recordPoints } = require('./loyaltyPoints');
+const { promotionDiscount } = require('./promotionDiscount');
 const { sendMail } = require('./mailer');
 
 async function getCheckoutReplay(userId, idempotencyKey) {
   const [[order]] = await pool.query(`SELECT o.id,
     (SELECT COALESCE(SUM(oi.unit_price * oi.quantity),0) FROM order_items oi WHERE oi.order_id=o.id) AS subtotal,
-    o.discount_code,o.discount_amount,o.shipping_fee,o.total,o.status,o.payment_status
+    o.discount_code,o.discount_amount,o.discount_target,o.points_used,o.points_discount,o.shipping_fee,o.total,o.status,o.payment_status
     FROM checkout_idempotency ci JOIN orders o ON o.id=ci.order_id
     WHERE ci.user_id=? AND ci.idempotency_key=?`, [userId, idempotencyKey]);
   return order ? {
     id: Number(order.id), subtotal: Number(order.subtotal), discount_code: order.discount_code,
-    discount_amount: Number(order.discount_amount), shipping_fee: Number(order.shipping_fee),
+    discount_amount: Number(order.discount_amount), discount_target: order.discount_target, shipping_fee: Number(order.shipping_fee),
+    points_used: Number(order.points_used), points_discount: Number(order.points_discount),
     total: Number(order.total), status: order.status, payment_status: order.payment_status,
     idempotent_replay: true,
   } : null;
@@ -30,10 +33,14 @@ function initialPaymentState(method) {
  * đọc giỏ -> khoá dòng products theo thứ tự id (FOR UPDATE, tránh deadlock) -> kiểm tra tồn
  * -> xác nhận phương thức và trạng thái thanh toán ban đầu -> tạo order/items -> ghi log -> xoá giỏ -> thông báo.
  */
-async function checkout(userId, { shipping_name, shipping_phone, shipping_address, shipping_street_address, shipping_ward, shipping_district, shipping_province, payment_method, promo_code }, idempotencyKey = null) {
+async function checkout(userId, { shipping_name, shipping_phone, shipping_address, shipping_street_address, shipping_ward, shipping_district, shipping_province, payment_method, promo_code, items, points_used = 0 }, idempotencyKey = null) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+
+    const [[buyer]] = await conn.query('SELECT id, role FROM users WHERE id = ? FOR UPDATE', [userId]);
+    if (!buyer) throw new AppError(404, 'Không tìm thấy tài khoản đặt hàng.');
+    if (points_used && buyer.role !== 'customer') throw new AppError(403, 'Tài khoản này không dùng được điểm.');
 
     if (idempotencyKey) {
       const [[existing]] = await conn.query(`SELECT order_id FROM checkout_idempotency
@@ -41,12 +48,15 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
       if (existing?.order_id) {
         const replay = await getCheckoutReplay(userId, idempotencyKey);
         if (!replay) throw new AppError(409, 'Yêu cầu đặt hàng đã được xử lý. Hãy kiểm tra danh sách đơn hàng.');
+        if (!items) await conn.query('DELETE FROM cart_items WHERE user_id=?', [userId]);
         await conn.commit();
         return replay;
       }
     }
 
-    const [cart] = await conn.query('SELECT product_id, quantity FROM cart_items WHERE user_id = ? ORDER BY product_id', [userId]);
+    const cart = items ?? (await conn.query(
+      'SELECT product_id, quantity FROM cart_items WHERE user_id = ? ORDER BY product_id', [userId],
+    ))[0];
     if (!cart.length) throw new AppError(400, 'Cart is empty');
 
     if (idempotencyKey) {
@@ -55,8 +65,10 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
 
     const ids = cart.map((c) => c.product_id);
     const [products] = await conn.query(
-      `SELECT p.id, p.name, p.price, p.stock, p.is_active FROM products p
-       WHERE p.id IN (?) AND (p.seller_id IS NULL OR EXISTS (
+      `SELECT p.id, p.name, p.price, p.stock, p.is_active, p.seller_id FROM products p
+       WHERE p.id IN (?)
+         AND (p.variant_parent_id IS NULL OR EXISTS (SELECT 1 FROM products base WHERE base.id = p.variant_parent_id AND base.is_active = 1))
+         AND (p.seller_id IS NULL OR EXISTS (
          SELECT 1 FROM seller_profiles sp WHERE sp.user_id = p.seller_id AND sp.status = 'approved'
        )) ORDER BY p.id FOR UPDATE`, [ids]);
     const byId = new Map(products.map((p) => [p.id, p]));
@@ -80,24 +92,34 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
       if (r.affectedRows !== 1) throw new AppError(409, `Insufficient stock for ${l.product.name}`);
     }
 
-    const shippingFee = total >= 300000 ? 0 : 30000;
+    const shippingFee = total >= 250000 ? 0 : 25000;
     let discountAmount = 0;
+    let discountTarget = null;
+    let discountSellerId = null;
     if (promo_code) {
       const [[promotion]] = await conn.query(
-        `SELECT code, discount_percent FROM promotions WHERE code = ? AND active = 1
+        `SELECT code, discount_percent, seller_id, discount_target FROM promotions WHERE code = ? AND active = 1
          AND (starts_at IS NULL OR starts_at <= NOW()) AND (ends_at IS NULL OR ends_at >= NOW())
          AND (max_uses IS NULL OR use_count < max_uses) FOR UPDATE`, [promo_code]);
       if (!promotion) throw new AppError(400, 'Mã giảm giá không hợp lệ hoặc đã hết lượt sử dụng');
-      discountAmount = Math.round(total * Number(promotion.discount_percent) / 100);
+      discountTarget = promotion.discount_target;
+      discountSellerId = promotion.seller_id;
+      discountAmount = promotionDiscount(promotion, lines, total, shippingFee);
     }
-    const grandTotal = Math.max(0, total - discountAmount) + shippingFee;
+    const netItems = total - (discountTarget === 'items' ? discountAmount : 0);
+    if (points_used && (points_used > maximumPoints(netItems) || points_used > await getBalance(conn, userId))) {
+      throw new AppError(409, 'Số điểm vượt số dư hoặc giới hạn của đơn hàng. Hãy tải lại và chọn lại số điểm.');
+    }
+    const pointsDiscount = points_used * pointValue;
+    const grandTotal = total + shippingFee - discountAmount - pointsDiscount;
     const pay = initialPaymentState(payment_method);
 
     const [o] = await conn.query(
-      `INSERT INTO orders (user_id, total, shipping_fee, discount_code, discount_amount, status, shipping_name, shipping_phone, shipping_address, payment_method, payment_status, payment_ref)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [userId, grandTotal, shippingFee, promo_code || null, discountAmount, 'pending', shipping_name, shipping_phone, shipping_address, payment_method, pay.paymentStatus, pay.ref]);
+      `INSERT INTO orders (user_id, total, shipping_fee, discount_code, discount_amount, discount_target, discount_seller_id, points_used, points_discount, status, shipping_name, shipping_phone, shipping_address, shipping_ward, shipping_district, shipping_province, payment_method, payment_status, payment_ref)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [userId, grandTotal, shippingFee, promo_code || null, discountAmount, discountTarget, discountSellerId, points_used, pointsDiscount, 'pending', shipping_name, shipping_phone, shipping_address, shipping_ward, shipping_district, shipping_province, payment_method, pay.paymentStatus, pay.ref]);
     const orderId = o.insertId;
+    await recordPoints(conn, userId, orderId, 'redeemed', -points_used);
     if (idempotencyKey) await conn.query('UPDATE checkout_idempotency SET order_id=? WHERE user_id=? AND idempotency_key=?', [orderId, userId, idempotencyKey]);
 
     await conn.query('INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity) VALUES ?',
@@ -108,18 +130,25 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
       [lines.map((l) => [userId, l.product.id, 'purchase'])]);
     await conn.query('INSERT INTO order_status_history (order_id, from_status, to_status, changed_by) VALUES (?,?,?,?)',
       [orderId, null, 'pending', userId]);
-    await conn.query('DELETE FROM cart_items WHERE user_id = ?', [userId]);
+    if (!items) await conn.query('DELETE FROM cart_items WHERE user_id = ?', [userId]);
     if (promo_code) await conn.query('UPDATE promotions SET use_count = use_count + 1 WHERE code = ?', [promo_code]);
 
     await notifyUser(conn, userId, {
       type: 'order_status', title: 'Đặt hàng thành công',
       message: `Đơn #${orderId} đã được tạo, tổng ${vnd(grandTotal)}.`, orderId,
     });
+    const sellerIds = new Set(lines.map(line => line.product.seller_id).filter(id => id != null));
+    for (const sellerId of sellerIds) {
+      await notifyUser(conn, sellerId, {
+        type: 'order_status', title: `Đơn bán mới #${orderId}`,
+        message: 'Gian hàng có đơn bán mới. Mở mục Đơn bán để xem chi tiết.', orderId,
+      });
+    }
     await notifyLowStock(conn, ids);
 
     const [[user]] = await conn.query('SELECT email, name FROM users WHERE id = ?', [userId]);
     // Keep the latest successful checkout details as the buyer's default profile for next time.
-    await conn.query('UPDATE users SET name = ?, phone = ?, address = ?, ward = ?, district = ?, province = ? WHERE id = ?',
+    await conn.query('UPDATE users SET name = ?, phone = IF(phone_verified_at IS NOT NULL AND phone = verified_phone, phone, ?), address = ?, ward = ?, district = ?, province = ? WHERE id = ?',
       [shipping_name, shipping_phone, shipping_street_address || shipping_address, shipping_ward || null, shipping_district || null, shipping_province || null, userId]);
     await conn.commit();
 
@@ -128,7 +157,7 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
       subject: `AgriSmart - Xác nhận đơn hàng #${orderId}`,
       text: `Xin chào ${user.name},\n\nĐơn #${orderId} đã được ghi nhận.\nTạm tính: ${vnd(total)}\nPhí vận chuyển: ${vnd(shippingFee)}\nTổng tiền: ${vnd(grandTotal)}\nĐịa chỉ giao: ${shipping_address}\n\nCảm ơn bạn đã mua nông sản tại AgriSmart!`,
     });
-    return { id: orderId, subtotal: total, discount_code: promo_code || null, discount_amount: discountAmount, shipping_fee: shippingFee, total: grandTotal, status: 'pending', payment_status: pay.paymentStatus };
+    return { id: orderId, subtotal: total, discount_code: promo_code || null, discount_amount: discountAmount, discount_target: discountTarget, points_used, points_discount: pointsDiscount, shipping_fee: shippingFee, total: grandTotal, status: 'pending', payment_status: pay.paymentStatus };
   } catch (err) {
     await conn.rollback();
     if (err.code === 'ER_DUP_ENTRY' && idempotencyKey) {
@@ -150,7 +179,7 @@ async function updateStatus(orderId, newStatus, actor) {
   try {
     await conn.beginTransaction();
     const [[order]] = await conn.query(
-      `SELECT o.*, u.email, u.name AS customer_name,
+      `SELECT o.*, u.email, u.role AS customer_role, u.name AS customer_name,
         (o.created_at <= DATE_SUB(NOW(), INTERVAL 5 MINUTE)) AS payment_expired
        FROM orders o JOIN users u ON u.id = o.user_id WHERE o.id = ? FOR UPDATE`, [orderId]);
     if (!order) throw new AppError(404, 'Không tìm thấy đơn hàng');
@@ -170,7 +199,15 @@ async function updateStatus(orderId, newStatus, actor) {
       if (!isOwnPurchaseCancellation) {
         const [[sellerItem]] = await conn.query('SELECT oi.id FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? AND p.seller_id = ? LIMIT 1', [orderId, actor.id]);
         if (!sellerItem) throw new AppError(403, 'Đơn hàng không có sản phẩm của bạn');
-        if (!['confirmed', 'shipping'].includes(newStatus)) throw new AppError(403, 'Người bán chỉ được xác nhận và chuyển đơn sang giao hàng');
+        if (!['confirmed', 'shipping', 'completed', 'cancelled'].includes(newStatus)) {
+          throw new AppError(403, 'Trạng thái không hợp lệ cho người bán');
+        }
+        if (newStatus === 'cancelled' && order.status !== 'pending') {
+          throw new AppError(409, 'Người bán chỉ có thể hủy đơn khi đang chờ xác nhận');
+        }
+        if (newStatus === 'completed' && order.payment_method !== 'cod' && order.payment_status !== 'paid') {
+          throw new AppError(409, 'Chỉ hoàn thành đơn sau khi đã xác nhận thanh toán');
+        }
         if (['vnpay', 'momo'].includes(order.payment_method) && order.payment_status !== 'paid') throw new AppError(409, 'Chỉ xử lý đơn online sau khi thanh toán thành công');
       }
     }
@@ -196,13 +233,28 @@ async function updateStatus(orderId, newStatus, actor) {
     }
     if (newStatus === 'completed' && order.payment_method === 'cod') paymentStatus = 'paid'; // thu tiền khi giao
 
+    if (newStatus === 'cancelled') {
+      await recordPoints(conn, order.user_id, orderId, 'restored', Number(order.points_used));
+    } else if (newStatus === 'completed' && paymentStatus === 'paid' && order.customer_role === 'customer') {
+      const [[{ subtotal }]] = await conn.query(
+        'SELECT COALESCE(SUM(unit_price * quantity), 0) AS subtotal FROM order_items WHERE order_id = ?', [orderId],
+      );
+      const merchandiseDiscount = order.discount_target === 'shipping' ? 0 : Number(order.discount_amount);
+      const netItems = Number(subtotal) - merchandiseDiscount - Number(order.points_discount);
+      await recordPoints(conn, order.user_id, orderId, 'earned', earnedPoints(netItems));
+    }
+
     await conn.query('UPDATE orders SET status = ?, payment_status = ? WHERE id = ?', [newStatus, paymentStatus, orderId]);
     await conn.query('INSERT INTO order_status_history (order_id, from_status, to_status, changed_by) VALUES (?,?,?,?)',
       [orderId, order.status, newStatus, actor.id]);
     await notifyUser(conn, order.user_id, {
-      type: 'order_status', title: `Đơn #${orderId}: ${STATUS_VI[newStatus]}`,
+      type: newStatus === 'cancelled' ? 'order_cancelled' : 'order_status', title: `Đơn #${orderId}: ${STATUS_VI[newStatus]}`,
       message: `Trạng thái đơn hàng #${orderId} đã chuyển sang "${STATUS_VI[newStatus]}".`, orderId,
     });
+    if (newStatus === 'cancelled') {
+      const [owners] = await conn.query('SELECT DISTINCT p.seller_id FROM order_items oi JOIN products p ON p.id=oi.product_id WHERE oi.order_id=? AND p.seller_id IS NOT NULL', [orderId]);
+      for (const owner of owners) await notifyUser(conn, owner.seller_id, { type:'order_cancelled', title:`Đơn #${orderId} đã bị hủy`, message:`Đơn hàng có sản phẩm của gian hàng bạn đã được hủy.`, orderId });
+    }
     await conn.commit();
 
     sendMail({

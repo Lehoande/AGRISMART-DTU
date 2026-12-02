@@ -1,10 +1,8 @@
 "use client";
 import { motion, AnimatePresence } from "framer-motion";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Trash2,
-  Minus,
-  Plus,
   ShoppingBag,
   ArrowRight,
   Home as HomeIcon,
@@ -14,7 +12,6 @@ import {
   ShieldCheck,
   Brain,
   CheckCircle2,
-  AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,24 +21,36 @@ import { useCart } from "@/lib/cart-store";
 import { useNav } from "@/lib/nav-store";
 import { formatPrice, STANDARD_SHIPPING_FEE, FREE_SHIPPING_THRESHOLD } from "@/lib/agri-data";
 import { BuyerHeader } from "@/components/agri/buyer-header";
-import { validatePromotion } from "@/lib/api-client";
+import { QuantityControl } from "@/components/agri/quantity-control";
+import { getWebVouchers, validatePromotion } from "@/lib/api-client";
 import { useToast } from "@/hooks/use-toast";
 
 export function BuyerCartPage() {
-  const { items, removeItem, updateQuantity, getTotalPrice, getTotalItems, promoCode, promoPercent, setPromotion } = useCart();
+  const { items, removeItem, updateQuantity, getTotalPrice, getTotalItems, promoCode, promoPercent, promoTarget, getPromotionDiscount, setPromotion } = useCart();
   const navigate = useNav((s) => s.navigate);
   const { toast } = useToast();
   const [promo, setPromo] = useState(promoCode || "");
+  const [offers, setOffers] = useState<Awaited<ReturnType<typeof getWebVouchers>>>([]);
+  const [qtyNotices, setQtyNotices] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let active = true;
+    void getWebVouchers().then(rows => { if (active) setOffers(rows); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   const subtotal = getTotalPrice();
-  const discount = Math.round(subtotal * promoPercent / 100);
   const shipping = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : STANDARD_SHIPPING_FEE;
+  const discount = getPromotionDiscount(shipping);
   const total = subtotal - discount + shipping;
 
-  const applyPromo = async () => {
+  const applyPromo = async (code = promo) => {
     try {
-      const result = await validatePromotion(promo);
-      setPromotion(result.code, Number(result.discount_percent));
+      const result = await validatePromotion(code);
+      if (result.seller_id != null && !items.some(item => Number(item.product.sellerId) === Number(result.seller_id))) {
+        throw new Error("Giỏ hàng không có mặt hàng của gian hàng phát hành mã.");
+      }
+      if (result.discount_target === "shipping" && shipping <= 0) throw new Error("Đơn hàng đã được miễn phí vận chuyển.");
+      setPromotion(result.code, Number(result.discount_percent), result.seller_id, result.discount_target);
       setPromo(result.code);
       toast({ title: "Đã áp dụng mã", description: `Giảm ${result.discount_percent}%` });
     } catch (error) {
@@ -94,7 +103,7 @@ export function BuyerCartPage() {
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, x: -20 }}
-                  className="bg-white rounded-2xl border border-stone-200 p-4 flex gap-4"
+                  className="bg-white rounded-2xl border border-stone-200/90 p-4 flex gap-4 shadow-xs hover:border-green-200 transition-colors"
                 >
                   <img
                     src={item.product.image}
@@ -125,21 +134,35 @@ export function BuyerCartPage() {
                       </button>
                     </div>
 
-                    <div className="flex items-end justify-between mt-3">
-                      <div className="flex items-center gap-1 bg-white border border-stone-200 rounded-lg">
-                        <button
-                          onClick={() => updateQuantity(item.product.id, item.quantity - 1)}
-                          className="size-8 flex items-center justify-center hover:bg-stone-50 rounded-l-lg text-stone-600"
-                        >
-                          <Minus className="size-3.5" />
-                        </button>
-                        <span className="w-10 text-center font-bold text-sm">{item.quantity}</span>
-                        <button
-                          onClick={() => updateQuantity(item.product.id, item.quantity + 1)}
-                          className="size-8 flex items-center justify-center hover:bg-stone-50 rounded-r-lg text-stone-600"
-                        >
-                          <Plus className="size-3.5" />
-                        </button>
+                    <div className="flex items-end justify-between mt-3 gap-2">
+                      <div>
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <QuantityControl
+                            value={item.quantity}
+                            max={Math.max(1, Math.floor(item.product.stock || 1))}
+                            productName={item.product.name}
+                            onChange={(nextQty) => updateQuantity(item.product.id, nextQty)}
+                            onLimitMessage={(msg) => {
+                              setQtyNotices((prev) => {
+                                if (!msg) {
+                                  if (!(item.product.id in prev)) return prev;
+                                  const next = { ...prev };
+                                  delete next[item.product.id];
+                                  return next;
+                                }
+                                return { ...prev, [item.product.id]: msg };
+                              });
+                            }}
+                          />
+                          <span className="text-xs text-stone-400">
+                            Còn {Math.max(1, Math.floor(item.product.stock || 1))} {item.product.unit}
+                          </span>
+                        </div>
+                        {qtyNotices[item.product.id] && (
+                          <p className="text-xs text-amber-600 mt-1 font-medium">
+                            {qtyNotices[item.product.id]}
+                          </p>
+                        )}
                       </div>
                       <div className="text-right">
                         <div className="text-lg font-bold text-green-700">
@@ -166,7 +189,7 @@ export function BuyerCartPage() {
 
           {/* Summary */}
           <div className="lg:col-span-1">
-            <div className="bg-white rounded-2xl border border-stone-200 p-5 sticky top-32 space-y-4">
+            <div className="bg-white rounded-2xl border border-stone-200/90 shadow-sm p-5 sticky top-32 space-y-4">
               <h2 className="font-bold text-lg">Tóm tắt đơn hàng</h2>
 
               {/* AI kiểm tra đơn */}
@@ -210,16 +233,23 @@ export function BuyerCartPage() {
                   />
                   <Button
                     variant="outline"
-                    onClick={applyPromo}
+                    onClick={() => void applyPromo()}
                     className="h-10 shrink-0"
                     disabled={!promo.trim()}
                   >
                     Áp dụng
                   </Button>
                 </div>
+                <div className="flex flex-wrap gap-2">
+                  {offers.filter(offer => offer.discount_target === "shipping" ? shipping > 0
+                    : items.some(item => Number(item.product.sellerId) === Number(offer.seller_id)))
+                    .map(offer => <Button type="button" size="sm" variant="outline" key={offer.code} onClick={() => void applyPromo(offer.code)}>
+                      {offer.code} · {offer.discount_percent}%{offer.discount_target === "shipping" ? " phí giao" : ""}
+                    </Button>)}
+                </div>
                 {promoCode && (
                   <Badge className="mt-2 bg-green-100 text-green-700 hover:bg-green-100">
-                    ✓ Đã áp dụng {promoCode} · giảm {promoPercent}%
+                    ✓ Đã áp dụng {promoCode} · giảm {promoPercent}% {promoTarget === "shipping" ? "phí giao hàng" : ""}
                   </Badge>
                 )}
               </div>
@@ -243,7 +273,7 @@ export function BuyerCartPage() {
                     <span className="font-semibold">{formatPrice(shipping)}</span>
                   )}
                 </div>
-                {subtotal < 300000 && (
+                {subtotal < FREE_SHIPPING_THRESHOLD && (
                   <p className="text-xs text-amber-600 bg-amber-50 p-2 rounded-lg">
                     💡 Mua thêm {formatPrice(FREE_SHIPPING_THRESHOLD - subtotal)} để được miễn phí vận chuyển
                   </p>

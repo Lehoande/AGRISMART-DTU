@@ -24,19 +24,26 @@ import { useToast } from "@/hooks/use-toast";
 import { formatPrice, STANDARD_SHIPPING_FEE, FREE_SHIPPING_THRESHOLD } from "@/lib/agri-data";
 import { BuyerHeader } from "@/components/agri/buyer-header";
 import { CommuneAutocomplete, DistrictAutocomplete, hasDistrictOptions, ProvinceAutocomplete } from "@/components/agri/province-autocomplete";
-import { addApiCartItem, checkoutApi, clearApiCart, getAuthToken, getMyProfile, getBankTransferConfig, claimBankTransfer, type BankTransferConfig } from "@/lib/api-client";
+import { checkoutApi, getBuyerPoints, type BuyerPoints, getAuthToken, getMyProfile, getBankTransferConfig, claimBankTransfer, type BankTransferConfig } from "@/lib/api-client";
 import { formatShippingAddress, streetAddressFromProfile } from "@/lib/shipping-address";
 
 type PaymentMethod = "cod" | "banking";
+const checkoutKeyStorageKey = () => `agrismart_checkout_key_${getAuthToken()?.slice(-12) || "guest"}`;
 
 export function BuyerCheckoutPage() {
-  const { items, getTotalPrice, clearCart, promoCode, promoPercent } = useCart();
+  const { items, getTotalPrice, clearCart, promoCode, promoTarget, getPromotionDiscount } = useCart();
   const navigate = useNav((s) => s.navigate);
   const { toast } = useToast();
   const [payment, setPayment] = useState<PaymentMethod>("cod");
   const [submitted, setSubmitted] = useState(false);
   const [createdOrderId, setCreatedOrderId] = useState<number | null>(null);
   const [createdOrderTotal, setCreatedOrderTotal] = useState<number | null>(null);
+  const [createdOrderSubtotal, setCreatedOrderSubtotal] = useState<number | null>(null);
+  const [createdOrderShipping, setCreatedOrderShipping] = useState<number | null>(null);
+  const [createdPointsDiscount, setCreatedPointsDiscount] = useState(0);
+  const [points, setPoints] = useState<BuyerPoints | null>(null);
+  const [usePoints, setUsePoints] = useState(false);
+  const [createdOrderDiscount, setCreatedOrderDiscount] = useState<number | null>(null);
   const [bankConfig, setBankConfig] = useState<BankTransferConfig | null>(null);
   const [isClaimingTransfer, setIsClaimingTransfer] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -98,8 +105,20 @@ export function BuyerCheckoutPage() {
 
   const subtotal = getTotalPrice();
   const shipping = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : STANDARD_SHIPPING_FEE;
-  const discount = Math.round(subtotal * promoPercent / 100);
-  const total = subtotal - discount + shipping;
+  const discount = getPromotionDiscount(shipping);
+  const netItems = subtotal - (promoTarget === "shipping" ? 0 : discount);
+  const maxPoints = points ? Math.max(0, Math.min(points.balance,
+    Math.floor(netItems * points.policy.maxRedeemPercent / 100 / points.policy.pointValue))) : 0;
+  const pointsUsed = usePoints ? maxPoints : 0;
+  const pointsDiscount = pointsUsed * (points?.policy.pointValue ?? 0);
+  const total = subtotal - discount + shipping - pointsDiscount;
+
+  useEffect(() => {
+    if (!getAuthToken()) return;
+    let active = true;
+    void getBuyerPoints().then(data => { if (active) setPoints(data); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
   const transferNote = createdOrderId ? `AGRISMART ${createdOrderId}` : "";
   const bankQrUrl = bankConfig?.configured && createdOrderTotal !== null && createdOrderId
     ? `https://img.vietqr.io/image/${encodeURIComponent(bankConfig.bank_bin)}-${encodeURIComponent(bankConfig.account_no)}-compact2.svg?amount=${Math.round(createdOrderTotal)}&addInfo=${encodeURIComponent(transferNote)}&accountName=${encodeURIComponent(bankConfig.account_name)}`
@@ -183,13 +202,18 @@ export function BuyerCheckoutPage() {
           {payment === "banking" && (
             <div className="mb-6 w-full max-w-md rounded-2xl border border-green-200 bg-white p-5 text-left">
               <h2 className="mb-2 text-lg font-bold">Chuyển khoản vào tài khoản ngân hàng</h2>
+              <p className="mb-4 rounded-lg bg-green-50 p-3 text-sm text-green-900">Quét QR bằng ứng dụng ngân hàng: số tiền và nội dung chuyển khoản sẽ được điền sẵn. Bạn không cần nhập số tiền thủ công.</p>
               {bankQrUrl && <img src={bankQrUrl} alt="Mã VietQR chuyển khoản đơn hàng" className="mx-auto mb-4 w-64 rounded-xl border bg-white" />}
               {bankConfig?.configured ? <dl className="space-y-2 text-sm">
                 <div className="flex justify-between gap-3"><dt className="text-stone-500">Ngân hàng</dt><dd className="text-right font-semibold">{bankConfig.bank_name}</dd></div>
                 <div className="flex justify-between gap-3"><dt className="text-stone-500">Chủ tài khoản</dt><dd className="text-right font-semibold">{bankConfig.account_name}</dd></div>
                 <div className="flex justify-between gap-3"><dt className="text-stone-500">Số tài khoản</dt><dd className="text-right font-semibold">{bankConfig.account_no}</dd></div>
                 {bankConfig.branch && <div className="flex justify-between gap-3"><dt className="text-stone-500">Chi nhánh</dt><dd className="text-right font-semibold">{bankConfig.branch}</dd></div>}
-                <div className="flex justify-between gap-3"><dt className="text-stone-500">Số tiền</dt><dd className="text-right font-bold text-green-700">{formatPrice(createdOrderTotal ?? total)}</dd></div>
+                {createdOrderSubtotal !== null && <div className="flex justify-between gap-3"><dt className="text-stone-500">Tạm tính sản phẩm</dt><dd className="text-right">{formatPrice(createdOrderSubtotal)}</dd></div>}
+                {createdOrderDiscount !== null && createdOrderDiscount > 0 && <div className="flex justify-between gap-3"><dt className="text-stone-500">Giảm giá</dt><dd className="text-right text-green-700">−{formatPrice(createdOrderDiscount)}</dd></div>}
+                {createdPointsDiscount > 0 && <div className="flex justify-between gap-3"><dt>Giảm từ điểm AgriSmart</dt><dd className="text-green-700">−{formatPrice(createdPointsDiscount)}</dd></div>}
+                {createdOrderShipping !== null && <div className="flex justify-between gap-3"><dt className="text-stone-500">Phí giao hàng</dt><dd className="text-right">{createdOrderShipping === 0 ? "Miễn phí" : formatPrice(createdOrderShipping)}</dd></div>}
+                <div className="flex justify-between gap-3 border-t pt-2"><dt className="font-semibold text-stone-700">Số tiền QR</dt><dd className="text-right font-bold text-green-700">{formatPrice(createdOrderTotal ?? total)}</dd></div>
                 <div className="flex justify-between gap-3"><dt className="text-stone-500">Nội dung chuyển khoản</dt><dd className="text-right font-bold">{transferNote}</dd></div>
                 <p className="pt-2 text-xs text-amber-800">Đơn đang chờ xác nhận đã nhận tiền. Hãy kiểm tra đúng tên và số tài khoản trong ứng dụng ngân hàng trước khi chuyển.</p>
               </dl> : <p className="text-sm text-amber-800">Tài khoản ngân hàng chưa được cấu hình. Vui lòng chọn COD hoặc liên hệ cửa hàng.</p>}
@@ -229,14 +253,14 @@ export function BuyerCheckoutPage() {
     submitLock.current = true;
     setIsSubmitting(true);
     try {
-      checkoutIdempotencyKey.current ||= window.crypto.randomUUID();
-      // Đồng bộ giỏ hàng giao diện lên giỏ hàng MySQL trước khi tạo đơn.
-      await clearApiCart();
-      for (const item of items) {
+      const storageKey = checkoutKeyStorageKey();
+      checkoutIdempotencyKey.current ||= window.sessionStorage.getItem(storageKey) || window.crypto.randomUUID();
+      window.sessionStorage.setItem(storageKey, checkoutIdempotencyKey.current);
+      const orderItems = items.map(item => {
         const productId = Number(item.product.id);
-        if (!Number.isSafeInteger(productId) || productId <= 0) throw new Error("Giỏ hàng có sản phẩm chưa được đồng bộ từ danh mục cơ sở dữ liệu. Vui lòng tải lại trang sản phẩm và thêm lại.");
-        await addApiCartItem(productId, item.quantity);
-      }
+        if (!Number.isSafeInteger(productId) || productId <= 0) throw new Error("Giỏ hàng có sản phẩm chưa được đồng bộ. Hãy tải lại danh mục.");
+        return { product_id: productId, quantity: item.quantity };
+      });
       const order = await checkoutApi({
         shipping_name: form.name.trim(),
         shipping_phone: form.phone.trim(),
@@ -246,9 +270,12 @@ export function BuyerCheckoutPage() {
         shipping_district: form.district.trim(),
         shipping_province: form.province.trim(),
         payment_method: payment,
-        promo_code: promoCode,
+        promo_code: discount > 0 ? promoCode : null,
+        points_used: pointsUsed, items: orderItems,
       }, checkoutIdempotencyKey.current);
       if (order.idempotent_replay) {
+        window.sessionStorage.removeItem(storageKey);
+        checkoutIdempotencyKey.current = null;
         clearCart();
         toast({ title: "Đơn hàng đã được tạo trước đó", description: `Đơn #${order.id} đã được ghi nhận; không tạo thêm đơn mới.` });
         navigate("buyer-orders");
@@ -256,7 +283,13 @@ export function BuyerCheckoutPage() {
       }
       setCreatedOrderId(order.id);
       setCreatedOrderTotal(Number(order.total));
+      setCreatedOrderSubtotal(Number(order.subtotal));
+      setCreatedOrderShipping(Number(order.shipping_fee));
+      setCreatedOrderDiscount(Number(order.discount_amount));
+      setCreatedPointsDiscount(Number(order.points_discount ?? 0));
       setSubmitted(true);
+      window.sessionStorage.removeItem(storageKey);
+      checkoutIdempotencyKey.current = null;
       clearCart();
     } catch (error) {
       toast({ title: "Không thể tạo đơn hàng", description: error instanceof Error ? error.message : "Vui lòng kiểm tra kết nối và thử lại.", variant: "destructive" });
@@ -413,7 +446,13 @@ export function BuyerCheckoutPage() {
                   <span className="text-stone-600">Tạm tính</span>
                   <span className="font-semibold">{formatPrice(subtotal)}</span>
                 </div>
-                {discount > 0 && <div className="flex justify-between text-green-700"><span>Giảm giá ({promoCode})</span><span>-{formatPrice(discount)}</span></div>}
+                {!!points && <label className="flex items-center gap-2 py-2">
+                  <input type="checkbox" checked={usePoints && maxPoints > 0} disabled={isSubmitting || maxPoints === 0}
+                    onChange={event => setUsePoints(event.target.checked)} />
+                  Dùng điểm AgriSmart ({points.balance} điểm)
+                </label>}
+                {pointsDiscount > 0 && <div className="flex justify-between text-green-700"><span>Giảm từ {pointsUsed} điểm</span><span>−{formatPrice(pointsDiscount)}</span></div>}
+                {discount > 0 && <div className="flex justify-between text-green-700"><span>{promoTarget === "shipping" ? "Giảm phí vận chuyển" : "Giảm giá"} ({promoCode})</span><span>-{formatPrice(discount)}</span></div>}
                 <div className="flex justify-between">
                   <span className="text-stone-600">Phí vận chuyển</span>
                   {shipping === 0 ? (

@@ -72,7 +72,7 @@ export function PublicFeaturePage({ page }: { page: InfoPageId }) {
   return <div className="min-h-screen bg-stone-50 text-stone-900">
     <header className="sticky top-0 z-40 border-b bg-white/95 backdrop-blur">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-        <button onClick={() => navigate("landing")} className="flex items-center gap-2 font-extrabold text-green-900"><span className="flex size-9 items-center justify-center rounded-xl bg-green-700 text-white"><Sprout className="size-5"/></span>AgriSmart <span className="text-amber-600">AI</span></button>
+        <button onClick={() => navigate("landing")} className="flex items-center gap-2 font-extrabold text-green-900"><span className="flex size-9 items-center justify-center rounded-xl bg-green-700 text-white"><Sprout className="size-5"/></span>Agri<span className="text-amber-600">Smart</span></button>
         <nav aria-label="Giới thiệu AgriSmart" className="flex flex-wrap items-center gap-1">{links.map((link) => <button key={link.id} aria-current={page === link.id ? "page" : undefined} onClick={() => navigate(link.id)} className={`rounded-lg px-3 py-2 text-sm ${page === link.id ? "bg-green-100 font-semibold text-green-800" : "text-stone-600 hover:bg-stone-100"}`}>{link.label}</button>)}</nav>
       </div>
     </header>
@@ -93,7 +93,7 @@ export function PublicFeaturePage({ page }: { page: InfoPageId }) {
       </section>
       <aside className="mt-6 flex gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-950"><ClipboardList className="mt-0.5 size-5 shrink-0"/><p>Nội dung trang này dùng để giới thiệu chức năng. Đây không phải trang thao tác mua hàng, quản lý gian hàng hay quản trị.</p></aside>
       <div className="mt-8 flex flex-wrap gap-3">{links.filter((item) => item.id !== page).map((item) => <Button key={item.id} variant="outline" onClick={() => navigate(item.id)}>{item.label}<ArrowRight className="ml-2 size-4"/></Button>)}</div>
-      <footer className="mt-12 border-t pt-6 text-sm text-stone-500">AgriSmart AI · Nông sản minh bạch</footer>
+      <footer className="mt-12 border-t pt-6 text-sm text-stone-500">AgriSmart · Nông sản minh bạch</footer>
     </main>
   </div>;
 }

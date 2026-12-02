@@ -13,6 +13,13 @@ import { askBuyerAi, generateSellerDraft, getAiServiceHealth, getApiCategories, 
 import { formatPrice, FREE_SHIPPING_THRESHOLD, STANDARD_SHIPPING_FEE, type Product } from "@/lib/agri-data";
 import { useCart } from "@/lib/cart-store";
 
+const isEnglishDraft = (text: string) => {
+  const englishRuleLeak = /\b(strict rule check|cannot invent|quality guarantees|certification details|not present|based on the provided|the seller has not|i cannot|please verify)\b/i;
+  const hasVietnameseDiacritics = /[ăâđêôơưáàảãạấầẩẫậắằẳẵặếềểễệốồổỗộớờởỡợứừửữựíìỉĩịýỳỷỹỵ]/i;
+  const commonEnglish = /\b(the|this|product|please|quality|certification|provided|cannot|details|seller)\b/i;
+  return englishRuleLeak.test(text) || (!hasVietnameseDiacritics.test(text) && commonEnglish.test(text));
+};
+
 type Recommendation = { id: number; name: string; price: number; unit: string; stock: number; origin: string | null; image_url: string | null; reason?: string };
 const strategyLabels: Record<string, string> = {
   "personalized-rules-v2": "Gợi ý theo nhóm bạn chọn và lịch sử tương tác",
@@ -54,7 +61,7 @@ function BuyerAICenter() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedCompare, setSelectedCompare] = useState<number[]>([]);
-  const [budget, setBudget] = useState("300000");
+  const [budget, setBudget] = useState("250000");
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [asking, setAsking] = useState(false);
@@ -191,7 +198,8 @@ function SellerAIAssistant() {
     setGenerating("description"); setDraftSource("");
     try {
       const result = await generateSellerDraft("product-description", selected as unknown as Record<string, unknown>);
-      setDescriptionDraft(result.text); setDraftSource(`Bản nháp Gemini (${result.model}); hãy kiểm tra trước khi dùng.`);
+      if (isEnglishDraft(result.text)) { makeRuleDescription(); setDraftSource("Gemini trả về nội dung tiếng Anh; hệ thống thay bằng bản nháp tiếng Việt từ dữ liệu sản phẩm."); }
+      else { setDescriptionDraft(result.text); setDraftSource(`Bản nháp Gemini (${result.model}); hãy kiểm tra trước khi dùng.`); }
     } catch {
       makeRuleDescription(); setDraftSource("Gemini chưa phản hồi; đây là bản nháp dự phòng theo dữ liệu sản phẩm.");
     } finally { setGenerating(null); }
@@ -214,7 +222,8 @@ function SellerAIAssistant() {
     setGenerating("reply"); setDraftSource("");
     try {
       const result = await generateSellerDraft("buyer-reply", selected as unknown as Record<string, unknown>, buyerQuestion.trim());
-      setReplyDraft(result.text); setDraftSource(`Bản nháp Gemini (${result.model}); hãy kiểm tra trước khi gửi.`);
+      if (isEnglishDraft(result.text)) { makeRuleReply(); setDraftSource("Gemini trả về nội dung tiếng Anh; hệ thống thay bằng bản trả lời tiếng Việt từ dữ liệu sản phẩm."); }
+      else { setReplyDraft(result.text); setDraftSource(`Bản nháp Gemini (${result.model}); hãy kiểm tra trước khi gửi.`); }
     } catch {
       makeRuleReply(); setDraftSource("Gemini chưa phản hồi; đây là bản nháp dự phòng theo dữ liệu sản phẩm.");
     } finally { setGenerating(null); }

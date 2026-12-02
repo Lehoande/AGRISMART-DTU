@@ -133,8 +133,8 @@ export function BuyerHomePage() {
                   <span className="text-xs uppercase tracking-wider bg-white/20 px-2.5 py-1 rounded-md font-bold">
                     {firstPromo.certLabel}
                   </span>
-                  <h3 className="text-xl font-bold mt-2">{firstPromo.name}</h3>
-                  <p className="text-xs text-amber-100 mt-1">{firstPromo.desc}</p>
+                  <h3 className="text-xl font-bold mt-2 line-clamp-1">{firstPromo.name}</h3>
+                  <p className="text-xs text-amber-100 mt-1 line-clamp-2">{firstPromo.desc}</p>
                 </div>
                 <div className="mt-4 flex items-center justify-between relative z-10">
                   <span className="text-2xl font-black">
@@ -159,8 +159,8 @@ export function BuyerHomePage() {
                   <span className="text-xs uppercase tracking-wider bg-green-500/40 px-2.5 py-1 rounded-md font-bold">
                     {secondPromo.certLabel}
                   </span>
-                  <h3 className="text-xl font-bold mt-2">{secondPromo.name}</h3>
-                  <p className="text-xs text-green-200 mt-1">{secondPromo.desc}</p>
+                  <h3 className="text-xl font-bold mt-2 line-clamp-1">{secondPromo.name}</h3>
+                  <p className="text-xs text-green-200 mt-1 line-clamp-2">{secondPromo.desc}</p>
                 </div>
                 <div className="mt-4 flex items-center justify-between relative z-10">
                   <span className="text-2xl font-black">
@@ -223,13 +223,12 @@ export function BuyerHomePage() {
 
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
             {categories.map((cat) => {
-              const categoryKey = cat.slug.includes("rau") ? "raucu" : cat.slug.includes("trai") ? "traicay" : "nongsan";
               const CategoryIcon = cat.slug.includes("rau") ? Carrot : cat.slug.includes("trai") ? Apple : Wheat;
-              const categoryCount = homeProducts.filter((product) => product.category === categoryKey).length;
+              const categoryCount = homeProducts.filter((product) => product.categorySlug === cat.slug).length;
               return (
               <button
                 key={cat.slug}
-                onClick={() => navigate("buyer-products", { category: categoryKey })}
+                onClick={() => navigate("buyer-products", { category: cat.slug })}
                 className="group bg-white p-4 rounded-2xl border border-stone-200 hover:border-green-500 hover:shadow-lg transition text-center flex flex-col items-center"
               >
                 <div className="mb-3 flex size-16 items-center justify-center rounded-full bg-green-50 text-green-700 transition group-hover:bg-green-100">
