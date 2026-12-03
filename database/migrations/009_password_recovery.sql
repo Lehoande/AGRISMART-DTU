@@ -1,0 +1,8 @@
+CREATE TABLE IF NOT EXISTS password_recoveries (
+  user_id BIGINT UNSIGNED PRIMARY KEY,
+  token_hash BINARY(32) NOT NULL UNIQUE,
+  expected_password_hash VARCHAR(255) NOT NULL,
+  expires_at DATETIME NOT NULL,
+  requested_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);

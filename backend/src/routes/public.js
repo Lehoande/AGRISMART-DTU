@@ -1,6 +1,51 @@
 const router = require('express').Router();
+const jwt = require('jsonwebtoken');
 const pool = require('../db');
+const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
+const { positiveInt } = require('../lib/validate');
+
+function optionalUserId(req) {
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Bearer ')) return null;
+  try {
+    const payload = jwt.verify(header.slice(7), process.env.JWT_SECRET);
+    const id = Number(payload?.id);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+router.post('/store-visits', asyncHandler(async (req, res) => {
+  const sellerId = positiveInt(req.body.seller_id, 'seller_id');
+  const productId = req.body.product_id != null ? positiveInt(req.body.product_id, 'product_id') : null;
+  const sessionKey = typeof req.body.session_key === 'string' ? req.body.session_key.trim().slice(0, 80) : null;
+  const visitorUserId = optionalUserId(req);
+
+  const [[seller]] = await pool.query(
+    "SELECT user_id FROM seller_profiles WHERE user_id = ? AND status = 'approved'",
+    [sellerId],
+  );
+  if (!seller) throw new AppError(404, 'Không tìm thấy gian hàng.');
+
+  if (sessionKey) {
+    const [[recent]] = await pool.query(
+      `SELECT id FROM store_visits
+       WHERE seller_id = ? AND session_key = ? AND (product_id <=> ?)
+         AND created_at >= DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+       LIMIT 1`,
+      [sellerId, sessionKey, productId],
+    );
+    if (recent) return res.json({ ok: true, deduplicated: true });
+  }
+
+  await pool.query(
+    'INSERT INTO store_visits (seller_id, product_id, visitor_user_id, session_key) VALUES (?, ?, ?, ?)',
+    [sellerId, productId, visitorUserId, sessionKey],
+  );
+  res.status(201).json({ ok: true });
+}));
 
 router.get('/stats', asyncHandler(async (_req, res) => {
   const [[buyers]] = await pool.query("SELECT COUNT(*) AS total FROM users WHERE role = 'customer'");

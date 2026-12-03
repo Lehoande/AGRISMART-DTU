@@ -217,7 +217,7 @@ export function SellerContractDocument({
               </div>
               
               <p className="font-bold text-stone-800">BAN GIÁM ĐỐC NỀN TẢNG</p>
-              <p className="text-[11px] text-emerald-700 font-medium">Hệ thống Sàn AgriSmart AI</p>
+              <p className="text-[11px] text-emerald-700 font-medium">Hệ thống Sàn AgriSmart</p>
             </div>
 
             {/* Party B Signature */}
@@ -249,7 +249,7 @@ export function SellerContractDocument({
           </div>
 
           <div className="mt-8 text-center text-[11px] text-stone-500 italic border-t border-stone-100 pt-3">
-            Hợp đồng điện tử này được khởi tạo và lưu trữ trên Hệ sinh thái Thương mại điện tử AgriSmart AI.
+            Hợp đồng điện tử này được khởi tạo và lưu trữ trên Hệ sinh thái Thương mại điện tử AgriSmart.
           </div>
         </div>
 

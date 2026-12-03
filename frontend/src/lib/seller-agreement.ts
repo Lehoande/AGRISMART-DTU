@@ -25,7 +25,7 @@ export const sellerAgreementLegalBases = [
 
 export const partyAInformation = {
   name: "CÔNG TY CỔ PHẦN CÔNG NGHỆ NÔNG NGHIỆP THÔNG MINH AGRISMART",
-  platform: "HỆ THỐNG SÀN THƯƠNG MẠI ĐIỆN TỬ NÔNG SẢN AGRISMART AI",
+  platform: "HỆ THỐNG SÀN THƯƠNG MẠI ĐIỆN TỬ NÔNG SẢN AGRISMART",
   representative: "Ban Điều Hành & Quản Trị Sàn AgriSmart",
   address: "Tòa nhà Công nghệ Nông nghiệp AgriSmart, Khu Công nghệ cao, Việt Nam",
   hotline: "1900 8888",
@@ -37,7 +37,7 @@ export const sellerContractArticles: ContractArticle[] = [
   {
     title: "Mục đích và phạm vi hợp tác",
     clauses: [
-      "Bên A đồng ý cấp quyền và hạ tầng kỹ thuật để Bên B thiết lập, vận hành gian hàng trực tuyến trên Nền tảng Sàn Thương mại Điện tử AgriSmart AI nhằm trưng bày, giới thiệu và kinh doanh các mặt hàng nông sản, rau củ quả, đặc sản sạch theo đúng quy định pháp luật.",
+      "Bên A đồng ý cấp quyền và hạ tầng kỹ thuật để Bên B thiết lập, vận hành gian hàng trực tuyến trên Nền tảng Sàn Thương mại Điện tử AgriSmart nhằm trưng bày, giới thiệu và kinh doanh các mặt hàng nông sản, rau củ quả, đặc sản sạch theo đúng quy định pháp luật.",
       "Bên B chủ động quản lý sản phẩm, quy cách đóng gói, mức giá niêm yết, số lượng tồn kho và chịu trách nhiệm pháp lý độc lập về chất lượng hàng hóa mình phân phối.",
       "Hai Bên hợp tác trên nguyên tắc bình đẳng, minh bạch, cùng có lợi, tôn trọng quyền và lợi ích hợp pháp của người tiêu dùng.",
     ],
@@ -101,7 +101,7 @@ export const sellerContractArticles: ContractArticle[] = [
   {
     title: "Quyền và nghĩa vụ của Bên B (Chủ gian hàng)",
     clauses: [
-      "Được quyền khai thác toàn bộ tiện ích quản lý bán hàng của nền tảng AgriSmart AI; được tham gia các chương trình khuyến mãi, kích cầu tiêu dùng nông sản của Sàn.",
+      "Được quyền khai thác toàn bộ tiện ích quản lý bán hàng của nền tảng AgriSmart; được tham gia các chương trình khuyến mãi, kích cầu tiêu dùng nông sản của Sàn.",
       "Thực hiện đầy đủ nghĩa vụ thuế, đăng ký kinh doanh (nếu thuộc đối tượng bắt buộc) và các nghĩa vụ tài chính khác theo quy định hiện hành của Nhà nước.",
       "Duy trì đạo đức kinh doanh nông sản sạch, xây dựng uy tín thương hiệu nông sản Việt Nam bền vững.",
     ],

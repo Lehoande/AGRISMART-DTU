@@ -1,0 +1,27 @@
+const router = require('express').Router();
+const pool = require('../db');
+const { auth, allowRoles } = require('../middleware');
+const AppError = require('../lib/AppError');
+const asyncHandler = require('../lib/asyncHandler');
+const { positiveInt } = require('../lib/validate');
+
+const targets = Object.freeze({
+  products: { table: 'buyer_product_views', column: 'product_id',
+    source: 'SELECT id FROM products WHERE id = ? AND is_active = 1' },
+  shops: { table: 'buyer_shop_views', column: 'seller_id',
+    source: "SELECT user_id FROM seller_profiles WHERE user_id = ? AND status = 'approved'" },
+});
+
+router.post('/:kind/:id', auth(), allowRoles('customer'), asyncHandler(async (req, res) => {
+  if (!Object.hasOwn(targets, req.params.kind)) throw new AppError(404, 'Không tìm thấy mục.');
+  const { table, column, source } = targets[req.params.kind];
+  const id = positiveInt(req.params.id, 'id');
+  await pool.query(
+    `INSERT INTO ${table} (buyer_id, ${column}, viewed_on)
+     SELECT ?, ?, CURDATE() FROM DUAL WHERE EXISTS (${source})
+     ON DUPLICATE KEY UPDATE viewed_on = CURDATE()`, [req.user.id, id, id],
+  );
+  res.json({ ok: true });
+}));
+
+module.exports = router;

@@ -22,10 +22,10 @@ export type PageId =
   | "buyer-cart"
   | "buyer-checkout"
   | "buyer-orders"
+  | "buyer-saved"
   | "buyer-order-tracking"
   | "buyer-review"
   | "buyer-complaint"
-  | "buyer-qr-scan"
   | "buyer-agreement-view"
   // Seller
   | "seller-dashboard"
@@ -48,6 +48,7 @@ export type PageId =
   // Admin
   | "admin-dashboard"
   | "admin-sellers"
+  | "admin-food-safety"
   | "admin-batches"
   | "admin-fulfillment"
   | "admin-categories"
@@ -63,20 +64,28 @@ export type SavedNavigation = {
 };
 
 const NAVIGATION_STORAGE_KEY = "agrismart_current_navigation";
+
+export function isSellerPage(page: PageId) {
+  return page.startsWith("seller-") && page !== "seller-signup" && page !== "seller-agreement";
+}
+
+function navigationStorageKey() {
+  return window.location.pathname === "/seller" ? `${NAVIGATION_STORAGE_KEY}_seller` : NAVIGATION_STORAGE_KEY;
+}
 const ALL_PAGE_IDS = new Set<PageId>([
   "landing", "login", "signup-role", "seller-signup", "seller-agreement", "buyer-signup", "buyer-agreement",
   "about-features", "about-sellers", "about-buyers", "about-ai", "about-policies",
-  "buyer-home", "buyer-products", "buyer-product-detail", "buyer-cart", "buyer-checkout", "buyer-orders",
-  "buyer-order-tracking", "buyer-review", "buyer-complaint", "buyer-qr-scan", "buyer-agreement-view", "seller-dashboard", "seller-add-product",
+  "buyer-home", "buyer-products", "buyer-product-detail", "buyer-cart", "buyer-checkout", "buyer-orders", "buyer-saved",
+  "buyer-order-tracking", "buyer-review", "buyer-complaint", "buyer-agreement-view", "seller-dashboard", "seller-add-product",
   "seller-products", "seller-batches", "seller-orders", "seller-revenue", "seller-complaints", "seller-reviews",
   "seller-profile", "seller-agreement-view", "seller-settings", "ai-center", "buyer-ai-center", "seller-ai-center", "user-profile", "user-settings",
-  "admin-dashboard", "admin-sellers", "admin-batches", "admin-fulfillment", "admin-categories", "admin-operations",
+  "admin-dashboard", "admin-sellers", "admin-food-safety", "admin-batches", "admin-fulfillment", "admin-categories", "admin-operations",
 ]);
 
 export function readSavedNavigation(): SavedNavigation | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.sessionStorage.getItem(NAVIGATION_STORAGE_KEY);
+    const raw = window.sessionStorage.getItem(navigationStorageKey());
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<SavedNavigation>;
     if (typeof value.page !== "string" || !ALL_PAGE_IDS.has(value.page as PageId)) return null;
@@ -118,6 +127,10 @@ export const useNav = create<NavStore>((set) => ({
   selectedSearchQuery: "",
   userMode: "buyer",
   navigate: (page, opts) => {
+    if (typeof window !== "undefined" && isSellerPage(page) && window.location.pathname !== "/seller") {
+      window.location.assign("/seller");
+      return;
+    }
     const navigation = {
       page,
       productId: opts?.productId ?? undefined,
@@ -135,7 +148,7 @@ export const useNav = create<NavStore>((set) => ({
       selectedSearchQuery: opts?.searchQuery?.trim() || "",
     });
     if (typeof window !== "undefined") {
-      window.sessionStorage.setItem(NAVIGATION_STORAGE_KEY, JSON.stringify(navigation));
+      window.sessionStorage.setItem(navigationStorageKey(), JSON.stringify(navigation));
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
   },
@@ -143,7 +156,7 @@ export const useNav = create<NavStore>((set) => ({
     const trimmed = searchQuery.trimStart();
     if (typeof window !== "undefined" && state.currentPage === "buyer-products") {
       const current = readSavedNavigation();
-      window.sessionStorage.setItem(NAVIGATION_STORAGE_KEY, JSON.stringify({ ...current, page: "buyer-products", searchQuery: trimmed || undefined }));
+      window.sessionStorage.setItem(navigationStorageKey(), JSON.stringify({ ...current, page: "buyer-products", searchQuery: trimmed || undefined }));
     }
     return { selectedSearchQuery: trimmed };
   }),

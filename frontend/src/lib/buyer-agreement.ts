@@ -25,7 +25,7 @@ export const buyerContractArticles: BuyerContractArticle[] = [
   {
     title: "Mục đích và phạm vi sử dụng dịch vụ",
     clauses: [
-      "Hợp đồng này quy định các quyền lợi, nghĩa vụ và trách nhiệm pháp lý giữa Bên A (Sàn AgriSmart) và Bên B (Người mua hàng) trong việc tiếp cận, tìm kiếm thông tin, đặt mua nông sản và sử dụng các dịch vụ liên quan trên nền tảng AgriSmart AI.",
+      "Hợp đồng này quy định các quyền lợi, nghĩa vụ và trách nhiệm pháp lý giữa Bên A (Sàn AgriSmart) và Bên B (Người mua hàng) trong việc tiếp cận, tìm kiếm thông tin, đặt mua nông sản và sử dụng các dịch vụ liên quan trên nền tảng AgriSmart.",
       "Bên B được quyền tự do lựa chọn nông sản sạch, xem chi tiết nguồn gốc xuất xứ vùng trồng, mã lô thu hoạch, tiêu chuẩn chứng nhận và đặt mua trực tiếp từ các nhà vườn, hợp tác xã đối tác uy tín trên toàn quốc.",
       "Mọi giao dịch mua bán được thực hiện trên nguyên tắc tự nguyện, bình đẳng, minh bạch và đảm bảo quyền lợi tối đa cho người tiêu dùng.",
     ],

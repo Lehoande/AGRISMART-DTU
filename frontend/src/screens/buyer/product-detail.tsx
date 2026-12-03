@@ -1,34 +1,18 @@
 "use client";
 import { useEffect, useState } from "react";
-import { motion } from "framer-motion";
-import {
-  Star,
-  ShoppingCart,
-  MapPin,
-  ShieldCheck,
-  Truck,
-  Award,
-  Sprout,
-  Calendar,
-  Home as HomeIcon,
-  ChevronRight,
-  Minus,
-  Plus,
-  Share2,
-  Leaf,
-  QrCode,
-  Eye,
-} from "lucide-react";
+import { ChevronRight, Heart, Minus, Play, Plus, Share2, ShoppingCart, Sprout, Star, Store, Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { useCart } from "@/lib/cart-store";
 import { useNav } from "@/lib/nav-store";
 import { formatPrice, STANDARD_SHIPPING_FEE, FREE_SHIPPING_THRESHOLD } from "@/lib/agri-data";
 import { ProductCard } from "@/components/agri/product-card";
+import { BuyerSellerChatButton } from "@/components/agri/buyer-seller-chat";
 import { BuyerHeader } from "@/components/agri/buyer-header";
-import { getApiProduct, getApiProducts } from "@/lib/api-client";
+import {
+  getApiProduct, getApiProducts, getProductReviews, productPhotoEndpoint, productReviewImageEndpoint, resolveProductVideoUrl,
+  getAuthToken, getBuyerSaved, setBuyerSaved, recordStoreVisit, type BuyerSaved, type ProductReview, type ApiProduct,
+} from "@/lib/api-client";
 import { mapApiProduct } from "@/lib/product-mapper";
 import type { Product } from "@/lib/agri-data";
 
@@ -38,54 +22,127 @@ export function BuyerProductDetailPage() {
   const { toast } = useToast();
   const addItem = useCart((s) => s.addItem);
   const [qty, setQty] = useState(1);
-  const [loadedProduct, setLoadedProduct] = useState<{ id: string; product: Product } | null>(null);
-  const [relatedProducts, setRelatedProducts] = useState<Product[]>([]);
+  const [media, setMedia] = useState<number | "video">(1);
+  const [videoError, setVideoError] = useState(false);
+  const [variantId, setVariantId] = useState("");
+  const [variants, setVariants] = useState<{ id: number; name: string; price: number; unit: string; stock: number; variant_label: string }[]>([]);
+  const [saved, setSaved] = useState<BuyerSaved | null>(null);
+  const [saving, setSaving] = useState(false);
+  const cartItems = useCart(state => state.items);
+  const [loadedProduct, setLoadedProduct] = useState<{ id: string; product: Product; row: ApiProduct } | null>(null);
+  const [catalog, setCatalog] = useState<ApiProduct[]>([]);
+  const [reviews, setReviews] = useState<{ items: ProductReview[]; error?: boolean } | null>(null);
+  const [reviewFilter, setReviewFilter] = useState("all");
+  const [reviewPage, setReviewPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
     if (!productId || !/^\d+$/.test(productId)) { setLoadError("Mã sản phẩm không hợp lệ."); setLoading(false); return; }
     let active = true;
+    setLoading(true);
+    setQty(1);
+    setMedia(1);
+    setReviews(null);
+    setReviewFilter("all");
+    setReviewPage(1);
+    setVideoError(false);
+    setVariantId("");
+    getProductReviews(productId).then(items => { if (active) setReviews({ items }); })
+      .catch(() => { if (active) setReviews({ items: [], error: true }); });
     getApiProduct(productId).then((row) => {
       if (!active) return;
       const product = mapApiProduct(row);
-      setLoadedProduct({ id: productId, product });
-      if (row.category_slug) getApiProducts({ category: row.category_slug }).then((rows) => {
-        if (active) setRelatedProducts(rows.filter((item) => item.id !== row.id).slice(0, 4).map(mapApiProduct));
-      }).catch(() => { if (active) setRelatedProducts([]); });
+      setLoadedProduct({ id: productId, product, row });
+      setVariants(row.variants ?? []);
       setLoadError("");
-    }).catch(() => { if (active) setLoadError("Chức năng dữ liệu đang được kết nối."); })
+    }).catch((reason: unknown) => { if (active) setLoadError(reason instanceof Error ? reason.message : "Không tải được sản phẩm."); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [productId]);
+
+  useEffect(() => {
+    let active = true;
+    getApiProducts({}).then(rows => { if (active) setCatalog(rows); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!getAuthToken()) return;
+    let active = true;
+    void getBuyerSaved().then(result => { if (active) setSaved(result); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!loadedProduct?.product.sellerId || !loadedProduct.row?.id) return;
+    void recordStoreVisit(Number(loadedProduct.product.sellerId), Number(loadedProduct.row.id)).catch(() => {});
+  }, [loadedProduct?.product.sellerId, loadedProduct?.row?.id]);
 
   const product = loadedProduct?.id === productId ? loadedProduct.product : null;
   if (loading) return <div className="min-h-screen bg-stone-50"><BuyerHeader/><div className="mx-auto max-w-7xl px-4 py-12 text-sm text-stone-500">Đang tải thông tin sản phẩm…</div></div>;
   if (!product || loadError) return <div className="min-h-screen bg-stone-50"><BuyerHeader/><div className="mx-auto max-w-3xl px-4 py-12"><div role="alert" className="rounded-2xl border bg-white p-6 text-stone-700">{loadError || "Không tìm thấy sản phẩm đang bán."}<Button className="mt-4 block" variant="outline" onClick={() => navigate("buyer-products")}>Quay lại sản phẩm</Button></div></div></div>;
 
-  const badgeClass =
-    product.cert === "organic"
-      ? "badge-organic"
-      : product.cert === "ocop"
-      ? "badge-ocop"
-      : product.cert === "globalgap"
-      ? "badge-globalgap"
-      : product.cert === "vietgap"
-      ? "badge-vietgap"
-      : "bg-stone-500";
+  const row = loadedProduct?.row;
+  const videoUrl = resolveProductVideoUrl(row?.video_url);
+  const showingVideo = media === "video" && !!videoUrl;
+  const photos = Number(row?.photo_count) || 0;
+  const photoUrl = (position: number) => photos && row
+    ? productPhotoEndpoint(row.variant_parent_id ?? row.id, position)
+    : product.image;
+  const otherProducts = catalog.filter(item => String(item.id) !== product.id);
+  const shopProducts = product.sellerId ? otherProducts.filter(item => item.seller_id === product.sellerId).slice(0, 6).map(mapApiProduct) : [];
+  const categoryProducts = otherProducts.filter(item => row?.category_id && item.category_id === row.category_id);
+  const relatedProducts = (categoryProducts.length ? categoryProducts : otherProducts).slice(0, 8).map(mapApiProduct);
+  const reviewItems = reviews?.items ?? [];
+  const reviewFilters = [
+    { id: "all", label: "Tất cả", count: reviewItems.length },
+    ...[5, 4, 3, 2, 1].map(star => ({ id: String(star), label: `${star} sao`, count: reviewItems.filter(review => Number(review.rating) === star).length })),
+    { id: "comment", label: "Có nhận xét", count: reviewItems.filter(review => review.comment?.trim()).length },
+    { id: "photo", label: "Có ảnh", count: reviewItems.filter(review => review.has_image).length },
+  ];
+  const filteredReviews = reviewItems.filter(review => {
+    if (reviewFilter === "all") return true;
+    if (reviewFilter === "photo") return !!review.has_image;
+    if (reviewFilter === "comment") return !!review.comment?.trim();
+    return Number(review.rating) === Number(reviewFilter);
+  });
+  const reviewPages = Math.ceil(filteredReviews.length / 5);
+  const variant = variants.find(option => String(option.id) === variantId);
+  const selected = variant ? { ...product, id: String(variant.id), name: variant.name, price: Number(variant.price),
+    stock: Number(variant.stock), unit: variant.unit, oldPrice: undefined } : product;
+  const alreadyInCart = cartItems.find(item => item.product.id === selected.id)?.quantity ?? 0;
+  const remaining = Math.max(0, Number(selected.stock) - alreadyInCart);
+  const quantity = Math.min(qty, remaining);
 
   const handleAdd = () => {
-    addItem(product, qty);
-    toast({ title: "Đã thêm vào giỏ hàng", description: `${product.name} × ${qty}` });
+    if (!quantity) return;
+    addItem(selected, quantity);
+    toast({ title: "Đã thêm vào giỏ hàng", description: `${selected.name} × ${quantity}` });
   };
 
   const handleBuyNow = () => {
-    addItem(product, qty);
+    if (!quantity) return;
+    addItem(selected, quantity);
     navigate("buyer-checkout");
   };
 
+  const toggleSaved = async (kind: "products" | "shops", id: number, exists: boolean) => {
+    setSaving(true);
+    try {
+      await setBuyerSaved(kind, id, !exists);
+      setSaved(await getBuyerSaved());
+    } catch (reason) {
+      toast({ title: "Chưa cập nhật được mục Đã lưu", description: reason instanceof Error ? reason.message : "Hãy thử lại.", variant: "destructive" });
+    } finally { setSaving(false); }
+  };
+  const liked = saved?.products.includes(Number(product.id)) ?? false;
+  const following = saved?.shops.some(shop => shop.id === Number(product.sellerId)) ?? false;
+
   const handleShare = async () => {
-    const url = window.location.href;
+    const shareUrl = new URL("/", window.location.origin);
+    shareUrl.searchParams.set("product", product.id);
+    const url = shareUrl.href;
     try {
       if (navigator.share) await navigator.share({ title: product.name, text: `Xem ${product.name} trên AgriSmart`, url });
       else { await navigator.clipboard.writeText(url); toast({ title: "Đã sao chép liên kết sản phẩm" }); }
@@ -94,219 +151,194 @@ export function BuyerProductDetailPage() {
     }
   };
 
+  const specs = [
+    ["Danh mục", product.categoryLabel], ["Nơi thu hoạch", row?.origin],
+    ["Vùng sản xuất", row?.region], ["Ngày thu hoạch", product.harvestDate],
+    ["Điều kiện bảo quản", product.storageCondition], ["Mã truy xuất", product.batchId],
+    ["Chứng nhận do người bán khai báo", product.certLabel],
+  ];
+
   return (
-    <div className="min-h-screen bg-stone-50 pb-20 lg:pb-12">
+    <div className="min-h-screen bg-stone-100 pb-16 text-stone-900">
       <BuyerHeader />
-
-      <div className="max-w-7xl mx-auto px-4 py-8">
-        {/* Breadcrumb */}
-        <div className="flex items-center gap-2 text-xs text-stone-500 mb-6 flex-wrap">
-          <button onClick={() => navigate("buyer-home")} className="flex items-center gap-1 hover:text-green-600">
-            <HomeIcon className="size-3.5" /> Trang chủ
-          </button>
+      <main className="mx-auto max-w-7xl space-y-5 px-3 pb-8 pt-4 sm:px-5">
+        <nav aria-label="Đường dẫn" className="flex flex-wrap items-center gap-2 text-sm text-stone-600">
+          <button onClick={() => navigate("buyer-home")} className="text-green-800 hover:underline">Trang chủ</button>
           <ChevronRight className="size-3" />
-          <button onClick={() => navigate("buyer-products")} className="hover:text-green-600">
-            Sản phẩm
-          </button>
+          <button className="text-green-800 hover:underline" onClick={() => navigate("buyer-products", { category: row?.category_slug ?? undefined })}>{product.categoryLabel}</button>
           <ChevronRight className="size-3" />
-          <span className="text-stone-900 font-semibold line-clamp-1">{product.name}</span>
-        </div>
+          <span className="font-medium">{product.name}</span>
+        </nav>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          {/* Image */}
-          <motion.div initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-            <div className="relative aspect-square rounded-2xl overflow-hidden bg-stone-100 border border-stone-200 shadow-md">
-              <img src={product.image} alt={product.name} className="w-full h-full object-cover" />
-              <span className={`absolute top-4 left-4 ${badgeClass} text-white text-xs font-bold px-3 py-1 rounded-full shadow`}>
-                {product.certLabel}
-              </span>
-              {product.oldPrice && (
-                <div className="absolute top-4 right-4 bg-red-500 text-white text-sm font-bold px-3 py-1.5 rounded-md shadow">
-                  -{Math.round(((product.oldPrice - product.price) / product.oldPrice) * 100)}%
-                </div>
-              )}
+        <section className="grid gap-5 rounded-xl border border-stone-200 bg-white p-4 sm:p-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-8">
+          <div className="min-w-0 space-y-3">
+            <div className="aspect-square overflow-hidden rounded-lg bg-stone-50">
+              {showingVideo && videoUrl ? (
+                videoError ? <p role="alert" className="grid h-full place-items-center bg-stone-900 p-6 text-center text-white">Không phát được video. Hãy chọn ảnh hoặc thử mở lại video.</p>
+                  : <video src={videoUrl} poster={photoUrl(1)} controls playsInline preload="metadata" aria-label={`Video ${product.name}`}
+                      className="h-full w-full bg-black object-contain" onError={() => setVideoError(true)} />
+              ) : <img src={photoUrl(typeof media === "number" ? media : 1)} alt={product.name} className="h-full w-full object-contain" />}
             </div>
-          </motion.div>
-
-          {/* Info */}
-          <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="space-y-5">
-            <div>
-              <div className="flex items-center gap-2 mb-2">
-                <Badge variant="secondary" className="bg-green-50 text-green-700 gap-1">
-                  <Sprout className="size-3" /> {product.categoryLabel}
-                </Badge>
-                {product.isBestSeller && (
-                  <Badge variant="secondary" className="bg-red-50 text-red-600">🔥 Bán chạy</Badge>
-                )}
-                {product.isNew && (
-                  <Badge variant="secondary" className="bg-blue-50 text-blue-600">✨ Mới</Badge>
-                )}
-              </div>
-              <h1 className="text-2xl lg:text-3xl font-extrabold text-stone-900 leading-tight">
-                {product.name}
-              </h1>
-              <div className="flex items-center gap-3 mt-3 text-sm">
-                <div className="flex items-center gap-1">
-                  <Star className="size-4 fill-amber-400 text-amber-400" />
-                  {product.reviews > 0 ? <><span className="font-bold text-stone-800">{product.rating.toFixed(1)}</span><span className="text-stone-500">({product.reviews} đánh giá)</span></> : <span className="text-stone-500">Chưa có đánh giá</span>}
-                </div>
-                <span className="text-stone-300">|</span>
-                <div className="flex items-center gap-1 text-stone-500">
-                  <MapPin className="size-3.5 text-green-600" /> {product.regionLabel}
-                </div>
-              </div>
-            </div>
-
-            {/* Price */}
-            <div className="p-4 rounded-2xl bg-gradient-to-br from-green-50 to-amber-50 border border-green-100">
-              <div className="flex items-baseline gap-3">
-                <span className="text-3xl font-black text-green-700">{formatPrice(product.price)}</span>
-                <span className="text-sm text-stone-500">/ {product.unit}</span>
-                {product.oldPrice && (
-                  <span className="text-base text-stone-400 line-through ml-auto">
-                    {formatPrice(product.oldPrice)}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 mt-2 text-xs text-emerald-700">
-                <ShieldCheck className="size-4" />
-                <span className="font-semibold">Còn {product.stock} {product.unit}</span>
-              </div>
-              <div className="mt-3 flex items-start gap-2 border-t border-green-100 pt-3 text-sm text-stone-700">
-                <Truck className="mt-0.5 size-4 shrink-0 text-green-700" />
-                <span>Phí giao hàng tiêu chuẩn <b>{formatPrice(STANDARD_SHIPPING_FEE)}</b>. Đơn từ <b>{formatPrice(FREE_SHIPPING_THRESHOLD)}</b> được miễn phí vận chuyển.</span>
-              </div>
-            </div>
-
-            <section className="rounded-2xl border border-green-100 bg-white p-5 shadow-sm">
-              <div className="mb-3 flex flex-wrap items-center gap-2">
-                <QrCode className="size-5 text-green-700" />
-                <h3 className="font-bold text-lg">Thông tin truy xuất nguồn gốc</h3>
-                <Badge variant="outline" className="ml-auto">Theo thông tin nhà bán</Badge>
-              </div>
-              <div className="grid grid-cols-2 gap-3 text-sm">
-                <div className="rounded-xl bg-green-50 p-3"><div className="text-xs text-stone-500">Nơi thu hoạch</div><div className="mt-1 font-semibold">{product.harvestPlace || "Chưa cập nhật"}</div></div>
-                <div className="rounded-xl bg-green-50 p-3"><div className="text-xs text-stone-500">Vùng sản xuất</div><div className="mt-1 font-semibold">{product.regionLabel || "Chưa cập nhật"}</div></div>
-                <div className="rounded-xl bg-stone-50 p-3"><div className="text-xs text-stone-500">Mặt hàng</div><div className="mt-1 font-semibold">{product.name} · {product.categoryLabel}</div></div>
-                <div className="rounded-xl bg-stone-50 p-3"><div className="text-xs text-stone-500">Tiêu chuẩn / chứng nhận khai báo</div><div className="mt-1 font-semibold">{product.certLabel}</div></div>
-              </div>
-              <p className="mt-3 text-xs text-stone-500">Thông tin truy xuất do nhà bán cung cấp; chứng nhận và quy trình kiểm định chưa được xác minh độc lập tại đây.</p>
-            </section>
-
-            {/* Description */}
-            <div>
-              <h3 className="font-bold mb-2">Mô tả sản phẩm</h3>
-              <p className="text-sm text-stone-600 leading-relaxed">{product.desc}</p>
-            </div>
-
-            {/* Lot info */}
-            <div className="grid grid-cols-2 gap-3 text-sm">
-              <div className="bg-white p-3 rounded-xl border border-stone-200">
-                <div className="flex items-center gap-2 text-xs text-stone-500 mb-1">
-                  <QrCode className="size-3.5" /> Mã lô
-                </div>
-                <div className="font-bold text-stone-900 text-sm">{product.batchId}</div>
-              </div>
-              <div className="bg-white p-3 rounded-xl border border-stone-200">
-                <div className="flex items-center gap-2 text-xs text-stone-500 mb-1">
-                  <Calendar className="size-3.5" /> Ngày thu hoạch
-                </div>
-                <div className="font-semibold text-stone-900">{product.harvestDate}</div>
-              </div>
-              <div className="bg-white p-3 rounded-xl border border-stone-200">
-                <div className="flex items-center gap-2 text-xs text-stone-500 mb-1">
-                  <Truck className="size-3.5" /> Điều kiện bảo quản
-                </div>
-                <div className="font-semibold text-stone-900 text-xs">{product.storageCondition}</div>
-              </div>
-              <div className="bg-white p-3 rounded-xl border border-stone-200">
-                <div className="flex items-center gap-2 text-xs text-stone-500 mb-1">
-                  <Sprout className="size-3.5" /> Người bán
-                </div>
-                <div className="font-semibold text-stone-900 text-xs">{product.seller}</div>
-              </div>
-            </div>
-
-            {/* Quantity + actions */}
-            <div className="space-y-3">
-              <div className="flex items-center gap-4">
-                <span className="text-sm font-semibold text-stone-700">Số lượng:</span>
-                <div className="flex items-center gap-2 bg-white border border-stone-200 rounded-xl">
-                  <button
-                    onClick={() => setQty(Math.max(1, qty - 1))}
-                    className="size-10 flex items-center justify-center hover:bg-stone-50 rounded-l-xl text-stone-600"
-                  >
-                    <Minus className="size-4" />
-                  </button>
-                  <span className="w-12 text-center font-bold">{qty}</span>
-                  <button
-                    onClick={() => setQty(qty + 1)}
-                    className="size-10 flex items-center justify-center hover:bg-stone-50 rounded-r-xl text-stone-600"
-                  >
-                    <Plus className="size-4" />
-                  </button>
-                </div>
-                <span className="text-sm text-stone-500 ml-auto">
-                  Tổng:{" "}
-                  <span className="font-bold text-green-700 text-base">
-                    {formatPrice(product.price * qty)}
-                  </span>
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <Button
-                  size="lg"
-                  variant="outline"
-                  onClick={handleAdd}
-                  className="h-12 border-green-600 text-green-700 hover:bg-green-50"
-                >
-                  <ShoppingCart className="size-5 mr-2" /> Thêm vào giỏ
-                </Button>
-                <Button
-                  size="lg"
-                  onClick={handleBuyNow}
-                  className="h-12 bg-green-600 hover:bg-green-700 shadow-lg shadow-green-600/30"
-                >
-                  Mua ngay
-                </Button>
-              </div>
-
-              <Button variant="ghost" size="sm" onClick={() => void handleShare()} className="w-full"><Share2 className="size-4 mr-1" />Chia sẻ sản phẩm</Button>
-            </div>
-
-            <Separator />
-
-            {/* Trust */}
-            <div className="grid grid-cols-3 gap-3 text-center">
-              <div className="p-3 rounded-xl bg-green-50">
-                <ShieldCheck className="size-6 mx-auto text-green-600" />
-                <div className="text-xs font-semibold mt-1">Người bán khai báo</div>
-              </div>
-              <div className="p-3 rounded-xl bg-amber-50">
-                <Truck className="size-6 mx-auto text-amber-600" />
-                <div className="text-xs font-semibold mt-1">Phí giao hiện trước khi đặt</div>
-              </div>
-              <div className="p-3 rounded-xl bg-blue-50">
-                <QrCode className="size-6 mx-auto text-blue-600" />
-                <div className="text-xs font-semibold mt-1">{product.batchId === "Chưa có mã truy xuất" ? "Chưa có mã lô" : "Có mã truy xuất"}</div>
-              </div>
-            </div>
-          </motion.div>
-        </div>
-
-        {/* Related */}
-        {relatedProducts.length > 0 && (
-          <div className="mt-16">
-            <h2 className="text-2xl font-bold mb-6">Sản phẩm tương tự</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-5">
-              {relatedProducts.map((p) => (
-                <ProductCard key={p.id} product={p} />
+            {(photos > 1 || videoUrl) && <div className="flex gap-2 overflow-x-auto p-0.5" aria-label="Ảnh và video sản phẩm">
+              {Array.from({ length: Math.max(1, photos) }, (_, index) => index + 1).map(position => (
+                <button key={position} type="button" aria-label={`Xem ảnh ${position}`} aria-pressed={media === position} onClick={() => setMedia(position)}
+                  className="size-16 shrink-0 overflow-hidden rounded-md border border-stone-200 bg-stone-50 aria-pressed:border-green-700 aria-pressed:ring-1 aria-pressed:ring-green-700">
+                  <img src={photoUrl(position)} alt="" loading="lazy" className="h-full w-full object-cover" />
+                </button>
               ))}
+              {videoUrl && <button type="button" aria-pressed={showingVideo} onClick={() => { setVideoError(false); setMedia("video"); }}
+                className="grid size-16 shrink-0 place-content-center justify-items-center gap-1 rounded-md border border-stone-200 bg-green-50 text-xs font-semibold text-green-800 aria-pressed:border-green-700 aria-pressed:ring-1 aria-pressed:ring-green-700"><Play className="size-4" />Video</button>}
+            </div>}
+            <div className="flex flex-wrap gap-2">
+              <Button variant="ghost" size="sm" onClick={() => void handleShare()}><Share2 className="size-4" />Chia sẻ</Button>
+              {saved && <Button variant="ghost" size="sm" disabled={saving} aria-pressed={liked}
+                onClick={() => void toggleSaved("products", Number(product.id), liked)}><Heart className={liked ? "size-4 fill-green-700 text-green-700" : "size-4"} />{liked ? "Đã lưu" : "Lưu yêu thích"}</Button>}
             </div>
           </div>
-        )}
-      </div>
+
+          <div className="space-y-5">
+            <div>
+              <span className="inline-flex items-center gap-1 rounded-md bg-green-50 px-2 py-1 text-xs font-semibold text-green-800"><Sprout className="size-3.5" />{product.categoryLabel}</span>
+              <h1 className="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">{product.name}</h1>
+              <a href="#danh-gia" className="mt-3 inline-flex items-center gap-2 text-sm text-green-800 hover:underline">
+                <Star className="size-4 fill-amber-400 text-amber-500" />
+                {product.reviews > 0 ? `${product.rating.toFixed(1)} · ${product.reviews} đánh giá` : "Chưa có đánh giá"}
+              </a>
+            </div>
+
+            <div className="flex flex-wrap items-baseline gap-3 rounded-lg bg-green-50 px-4 py-4">
+              <strong className="text-3xl tracking-tight text-green-800">{formatPrice(selected.price)}</strong>
+              <span className="text-sm text-stone-600">/ {selected.unit}</span>
+              {selected.oldPrice && <del className="text-sm text-stone-500">{formatPrice(selected.oldPrice)}</del>}
+            </div>
+
+            <div className="grid gap-2 border-b border-stone-100 pb-4 text-sm sm:grid-cols-[7rem_1fr]">
+              <span className="text-stone-500">Vận chuyển</span>
+              <div><p className="flex items-center gap-2 font-medium text-green-800"><Truck className="size-4" />{formatPrice(STANDARD_SHIPPING_FEE)} phí giao tiêu chuẩn</p>
+                <p className="mt-1 text-stone-600">Miễn phí giao hàng cho đơn từ {formatPrice(FREE_SHIPPING_THRESHOLD)}.</p></div>
+            </div>
+
+            {!!variants.length && <div className="grid items-start gap-2 sm:grid-cols-[7rem_1fr]">
+              <span className="text-sm text-stone-500">Quy cách</span>
+              <div className="flex flex-wrap gap-2">
+                {[{ id: "", label: product.unit, stock: product.stock }, ...variants.map(option => ({ id: String(option.id), label: option.variant_label, stock: option.stock }))].map(option => (
+                  <Button key={option.id} size="sm" variant={variantId === option.id ? "default" : "outline"} aria-pressed={variantId === option.id}
+                    onClick={() => { setVariantId(option.id); setQty(1); }}>{option.label}{option.stock > 0 ? "" : " · Hết hàng"}</Button>
+                ))}
+              </div>
+            </div>}
+            <div className="grid items-center gap-2 sm:grid-cols-[7rem_1fr]">
+              <span className="text-sm text-stone-500">Số lượng</span>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center overflow-hidden rounded-md border border-stone-200">
+                  <button aria-label="Giảm số lượng" disabled={quantity <= 1} onClick={() => setQty(quantity - 1)} className="grid size-9 place-items-center hover:bg-stone-100 disabled:opacity-40"><Minus className="size-4" /></button>
+                  <span className="w-10 border-x border-stone-200 text-center text-sm font-semibold">{quantity}</span>
+                  <button aria-label="Tăng số lượng" disabled={quantity >= remaining} onClick={() => setQty(quantity + 1)} className="grid size-9 place-items-center hover:bg-stone-100 disabled:opacity-40"><Plus className="size-4" /></button>
+                </div>
+                <span className="text-sm text-stone-600">{selected.stock > 0 ? `Còn ${selected.stock} ${selected.unit}` : "Hết hàng"}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <Button size="lg" variant="outline" disabled={!quantity} onClick={handleAdd} className="border-green-700 text-green-800 hover:bg-green-50"><ShoppingCart className="size-4" />Thêm vào giỏ</Button>
+              <Button size="lg" disabled={!quantity} onClick={handleBuyNow} className="bg-green-800 text-white hover:bg-green-900">Mua ngay</Button>
+            </div>
+          </div>
+        </section>
+
+        <section aria-label="Gian hàng" className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200 bg-white px-5 py-4">
+          <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-green-100 text-green-800"><Store className="size-6" /></span>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs text-stone-500">Gian hàng</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-bold">{product.seller}</h2>
+              {row?.food_safety_status === "verified" && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-green-200 bg-green-50 px-2.5 py-0.5 text-xs font-semibold text-green-700">
+                  Chứng chỉ ATTP: Đã xác minh
+                </span>
+              )}
+              {row?.food_safety_status === "pending" && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                  Chứng chỉ ATTP: Chờ duyệt
+                </span>
+              )}
+              {row?.food_safety_status === "rejected" && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-red-700">
+                  Chứng chỉ ATTP: Bị từ chối
+                </span>
+              )}
+            </div>
+          </div>
+          {!!product.sellerId && <BuyerSellerChatButton size="sm" variant="outline" productId={Number(product.id)}>Chat với người bán</BuyerSellerChatButton>}
+          {!!shopProducts.length && <a href="#san-pham-gian-hang" className="text-sm font-semibold text-green-800 hover:underline">Xem sản phẩm của gian hàng</a>}
+          {saved && !!product.sellerId && <Button variant="outline" size="sm" disabled={saving} aria-pressed={following} onClick={() => void toggleSaved("shops", Number(product.sellerId), following)}>{following ? "Đang theo dõi" : "Theo dõi gian hàng"}</Button>}
+        </section>
+
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_16rem]">
+          <div className="min-w-0 space-y-5">
+            <section className="rounded-xl border border-stone-200 bg-white p-4 sm:p-6">
+              <h2 className="rounded-md bg-stone-100 px-4 py-3 text-base font-bold">Chi tiết sản phẩm</h2>
+              <dl className="divide-y divide-stone-100 py-3 text-sm">
+                {specs.map(([label, value]) => <div key={label} className="grid gap-1 px-3 py-3 sm:grid-cols-[12rem_1fr]"><dt className="text-stone-500">{label}</dt><dd className="break-words">{value || "Chưa cập nhật"}</dd></div>)}
+              </dl>
+              <h2 className="rounded-md bg-stone-100 px-4 py-3 text-base font-bold">Mô tả sản phẩm</h2>
+              <p className="whitespace-pre-wrap break-words px-3 py-4 text-sm leading-7 text-stone-700">{product.desc}</p>
+            </section>
+
+            <section id="danh-gia" className="scroll-mt-24 rounded-xl border border-stone-200 bg-white p-4 sm:p-6">
+              <h2 className="mb-4 text-lg font-bold">Đánh giá sản phẩm</h2>
+              {reviews === null ? <p className="text-sm text-stone-500">Đang tải đánh giá…</p>
+                : reviews.error ? <p role="alert" className="text-sm text-stone-600">Chưa tải được đánh giá.</p>
+                : !reviewItems.length ? <p className="text-sm text-stone-600">Sản phẩm chưa có đánh giá.</p> : <>
+                  <div className="flex flex-wrap items-center gap-4 rounded-lg bg-green-50 p-4">
+                    <div className="shrink-0 text-green-900"><strong className="text-2xl">{product.rating.toFixed(1)}</strong><span className="text-sm"> / 5</span></div>
+                    <div className="flex flex-wrap gap-2">{reviewFilters.map(filter => (
+                      <Button key={filter.id} size="sm" variant={reviewFilter === filter.id ? "default" : "outline"} aria-pressed={reviewFilter === filter.id}
+                        onClick={() => { setReviewFilter(filter.id); setReviewPage(1); }}>{filter.label} ({filter.count})</Button>
+                    ))}</div>
+                  </div>
+                  {!filteredReviews.length && <p className="py-5 text-sm text-stone-500">Không có đánh giá phù hợp.</p>}
+                  <ul className="divide-y divide-stone-100">
+                    {filteredReviews.slice((reviewPage - 1) * 5, reviewPage * 5).map(review => (
+                      <li key={review.id} className="space-y-2 py-4 text-sm">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2"><strong>{review.customer_name}</strong><time dateTime={review.created_at} className="text-xs text-stone-500">{new Date(review.created_at).toLocaleDateString("vi-VN")}</time></div>
+                        <span className="flex gap-0.5" aria-label={`${review.rating} trên 5 sao`}>{[1, 2, 3, 4, 5].map(star => <Star key={star} aria-hidden className={star <= review.rating ? "size-4 fill-amber-400 text-amber-500" : "size-4 text-stone-300"} />)}</span>
+                        {!!review.comment && <p className="whitespace-pre-wrap break-words text-stone-700">{review.comment}</p>}
+                        {!!review.has_image && <a href={productReviewImageEndpoint(product.id, review.id)} target="_blank" rel="noreferrer"><img src={productReviewImageEndpoint(product.id, review.id)} alt="Ảnh từ đánh giá" loading="lazy" className="mt-2 size-20 rounded-md object-cover" /></a>}
+                      </li>
+                    ))}
+                  </ul>
+                  {reviewPages > 1 && <div className="flex items-center justify-center gap-3 text-sm">
+                    <Button size="sm" variant="outline" disabled={reviewPage === 1} onClick={() => setReviewPage(page => page - 1)}>Trước</Button>
+                    <span aria-live="polite">{reviewPage} / {reviewPages}</span>
+                    <Button size="sm" variant="outline" disabled={reviewPage === reviewPages} onClick={() => setReviewPage(page => page + 1)}>Sau</Button>
+                  </div>}
+                </>}
+            </section>
+          </div>
+
+          {!!relatedProducts.length && <aside className="rounded-xl border border-stone-200 bg-white p-4">
+            <h2 className="mb-3 font-bold">{categoryProducts.length ? "Nông sản cùng loại" : "Nông sản đang bán"}</h2>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-1">
+              {relatedProducts.slice(0, 4).map(item => (
+                <button key={item.id} onClick={() => navigate("buyer-product-detail", { productId: item.id })} className="flex min-w-0 flex-col gap-2 rounded-md p-2 text-left text-sm hover:bg-green-50 lg:flex-row">
+                  <img src={item.image} alt="" loading="lazy" className="aspect-square w-full rounded-md bg-stone-50 object-cover lg:size-16 lg:shrink-0" />
+                  <span className="min-w-0"><span className="line-clamp-2">{item.name}</span><strong className="mt-1 block text-green-800">{formatPrice(item.price)}</strong></span>
+                </button>
+              ))}
+            </div>
+          </aside>}
+        </div>
+
+        {!!shopProducts.length && <section id="san-pham-gian-hang" className="scroll-mt-24">
+          <h2 className="mb-3 text-lg font-bold">Sản phẩm khác của gian hàng</h2>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">{shopProducts.map(item => <ProductCard key={item.id} product={item} />)}</div>
+        </section>}
+        {!!relatedProducts.length && <section>
+          <h2 className="mb-3 text-lg font-bold">Có thể bạn quan tâm</h2>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">{relatedProducts.map(item => <ProductCard key={item.id} product={item} />)}</div>
+        </section>}
+      </main>
     </div>
   );
 }

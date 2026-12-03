@@ -24,6 +24,7 @@ const mysql = require('mysql2/promise');
 
   try {
     await addColumn('users', 'ward', 'VARCHAR(120) NULL');
+    await addColumn('reviews', 'review_image', 'MEDIUMBLOB NULL');
     await addColumn('users', 'district', 'VARCHAR(120) NULL');
     await addColumn('users', 'province', 'VARCHAR(120) NULL');
     await addColumn('users', 'avatar_url', 'TEXT NULL');
@@ -80,6 +81,9 @@ const mysql = require('mysql2/promise');
     await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/001_cart_order_inventory_qr.sql'), 'utf8'));
     await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/002_sepay_webhook.sql'), 'utf8'));
     await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/003_checkout_idempotency.sql'), 'utf8'));
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/004_buyer_seller_chat.sql'), 'utf8'));
+    await addColumn('buyer_seller_messages', 'image', 'MEDIUMBLOB NULL');
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/005_customer_addresses.sql'), 'utf8'));
     await conn.query(`CREATE TABLE IF NOT EXISTS promotions (
       code VARCHAR(40) PRIMARY KEY, discount_percent DECIMAL(5,2) NOT NULL,
       active BOOLEAN NOT NULL DEFAULT TRUE, starts_at DATETIME NULL, ends_at DATETIME NULL,
@@ -95,6 +99,74 @@ const mysql = require('mysql2/promise');
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE CASCADE,
       FOREIGN KEY(product_id) REFERENCES products(id) ON DELETE SET NULL)`);
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/006_seller_operations.sql'), 'utf8'));
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/007_buyer_saved.sql'), 'utf8'));
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/008_buyer_traffic.sql'), 'utf8'));
+    await addColumn('buyer_product_views', 'first_viewed_at', 'DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP');
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/009_password_recovery.sql'), 'utf8'));
+    await addColumn('promotions', 'seller_id', 'BIGINT UNSIGNED NULL');
+    await addColumn('complaints', 'return_status', "ENUM('approved','declined','sent','received') NULL");
+    await addColumn('complaints', 'return_address', 'VARCHAR(500) NULL');
+    await addColumn('complaints', 'return_note', 'VARCHAR(500) NULL');
+    await addColumn('complaints', 'return_carrier', 'VARCHAR(80) NULL');
+    await addColumn('complaints', 'return_tracking', 'VARCHAR(100) NULL');
+    await addColumn('complaints', 'return_updated_at', 'DATETIME NULL');
+    await addColumn('products', 'variant_parent_id', 'BIGINT UNSIGNED NULL');
+    await addColumn('products', 'variant_label', 'VARCHAR(80) NULL');
+    const [variantIndex] = await conn.query(
+      "SHOW INDEX FROM products WHERE Key_name = 'idx_product_variants'",
+    );
+    if (!variantIndex.length) {
+      await conn.query('ALTER TABLE products ADD INDEX idx_product_variants (variant_parent_id, is_active)');
+    }
+    await addColumn('promotions', 'discount_target', "ENUM('items','shipping') NOT NULL DEFAULT 'items'");
+    await addColumn('orders', 'discount_target', "ENUM('items','shipping') NULL");
+    await addColumn('orders', 'points_used', 'INT UNSIGNED NOT NULL DEFAULT 0');
+    await addColumn('orders', 'points_discount', 'DECIMAL(12,2) NOT NULL DEFAULT 0');
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/010_buyer_points.sql'), 'utf8'));
+    await addColumn('orders', 'discount_seller_id', 'BIGINT UNSIGNED NULL');
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/011_order_refunds.sql'), 'utf8'));
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/012_seller_payouts.sql'), 'utf8'));
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/013_push_notifications.sql'), 'utf8'));
+    await addColumn('users', 'verified_phone', 'VARCHAR(16) NULL');
+    await addColumn('users', 'phone_verified_at', 'DATETIME NULL');
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/014_phone_verification.sql'), 'utf8'));
+    await addColumn('seller_shipments', 'carrier_status', 'VARCHAR(50) NULL');
+    await addColumn('seller_shipments', 'estimated_delivery_at', 'DATETIME NULL');
+    await addColumn('seller_shipments', 'carrier_status_at', 'DATETIME NULL');
+    await addColumn('seller_shipments', 'carrier_synced_at', 'DATETIME NULL');
+    await addColumn('seller_shipments', 'carrier_next_sync_at', 'DATETIME NULL');
+    await addColumn('seller_shipments', 'carrier_last_attempt_at', 'DATETIME NULL');
+    await addColumn('seller_shipments', 'carrier_history', 'JSON NULL');
+    for (const field of ['shipping_ward', 'shipping_district', 'shipping_province']) {
+      await addColumn('orders', field, 'VARCHAR(120) NULL');
+    }
+    await addColumn('seller_shipments', 'ghn_client_code', 'VARCHAR(50) NULL');
+    await addColumn('seller_shipments', 'ghn_pickup_label', 'VARCHAR(160) NULL');
+    await addColumn('seller_shipments', 'ghn_fee', 'INT UNSIGNED NULL');
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/015_sepay_refunds.sql'), 'utf8'));
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/016_product_moderation.sql'), 'utf8'));
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/017_social_login.sql'), 'utf8'));
+    await addColumn('products', 'video_url', 'VARCHAR(2000) NULL');
+    await conn.query(`CREATE TABLE IF NOT EXISTS seller_food_safety_certificates (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      seller_id BIGINT UNSIGNED NOT NULL UNIQUE,
+      file_name VARCHAR(255) NOT NULL,
+      mime_type VARCHAR(60) NOT NULL,
+      file_size INT UNSIGNED NOT NULL,
+      file_data LONGBLOB NOT NULL,
+      status ENUM('pending', 'verified', 'rejected') NOT NULL DEFAULT 'pending',
+      review_note VARCHAR(1000) NULL,
+      reviewed_by BIGINT UNSIGNED NULL,
+      reviewed_at DATETIME NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      FOREIGN KEY (seller_id) REFERENCES users(id) ON DELETE CASCADE
+    )`);
+    await addColumn('seller_profiles', 'bank_account_name', 'VARCHAR(160) NULL');
+    await addColumn('seller_profiles', 'bank_name', 'VARCHAR(120) NULL');
+    await addColumn('seller_profiles', 'bank_account_no', 'VARCHAR(50) NULL');
+    await addColumn('seller_profiles', 'tax_id', 'VARCHAR(30) NULL');
     console.log('Migrate xong.');
   } finally {
     await conn.end();

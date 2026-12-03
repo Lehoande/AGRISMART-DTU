@@ -64,7 +64,6 @@ export function LandingPage() {
             <div>
               <span className="text-xl font-extrabold text-[#14532d] tracking-tight block leading-none">
                 Agri<span className="text-amber-500">Smart</span>
-                <span className="text-green-600 text-sm ml-1">AI</span>
               </span>
               <span className="text-[10px] text-stone-500 font-medium tracking-wider uppercase">
                 Nông Sản Minh Bạch
@@ -272,7 +271,7 @@ export function LandingPage() {
           <div className="text-center max-w-2xl mx-auto mb-12">
             <Badge variant="secondary" className="mb-3">Quy trình minh bạch</Badge>
             <h2 className="text-3xl lg:text-4xl font-extrabold">
-              Cách AgriSmart AI hoạt động
+              Cách AgriSmart hoạt động
             </h2>
             <p className="text-stone-600 mt-3">
               Các bước dưới đây mô tả chức năng hệ thống hiện có; xác minh sản phẩm và giao hàng vật lý phụ thuộc quy trình vận hành thực tế.
@@ -420,7 +419,6 @@ export function LandingPage() {
                 </div>
                 <span className="text-xl font-extrabold">
                   Agri<span className="text-amber-500">Smart</span>
-                  <span className="text-green-400 text-sm ml-1">AI</span>
                 </span>
               </div>
               <p className="text-green-200 text-sm leading-relaxed max-w-sm">
@@ -446,7 +444,7 @@ export function LandingPage() {
             </div>
           </div>
           <div className="pt-6 border-t border-green-800 text-center text-xs text-green-400">
-            <p>© 2026 AgriSmart AI · Nông sản minh bạch - Mua bán an tâm cùng AI</p>
+            <p>© 2026 AgriSmart · Nông sản minh bạch - Mua bán an tâm</p>
             <div className="mt-2 flex items-center justify-center gap-3">
               <button
                 onClick={() => window.location.assign("/admin")}

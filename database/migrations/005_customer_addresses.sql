@@ -1,0 +1,13 @@
+CREATE TABLE IF NOT EXISTS customer_addresses (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL,
+  label VARCHAR(60) NOT NULL,
+  name VARCHAR(120) NOT NULL,
+  phone VARCHAR(30) NOT NULL,
+  address VARCHAR(500) NOT NULL,
+  ward VARCHAR(120) NOT NULL,
+  district VARCHAR(120) NULL,
+  province VARCHAR(120) NOT NULL,
+  KEY customer_address_user (user_id, id),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);

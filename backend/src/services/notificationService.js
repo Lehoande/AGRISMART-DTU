@@ -1,7 +1,11 @@
 /** Nhận `conn` để chạy chung transaction với nghiệp vụ gọi nó. */
 async function notifyUser(conn, userId, { type, title, message, orderId = null }) {
-  await conn.query('INSERT INTO notifications (user_id, type, title, message, order_id) VALUES (?,?,?,?,?)',
+  const [inserted] = await conn.query('INSERT INTO notifications (user_id, type, title, message, order_id) VALUES (?,?,?,?,?)',
     [userId, type, title, message, orderId]);
+  await conn.query(
+    `INSERT INTO push_outbox (notification_id, device_id)
+     SELECT ?, id FROM push_devices WHERE user_id = ? AND active = TRUE`, [inserted.insertId, userId],
+  );
 }
 
 /** Báo staff/manager khi sản phẩm xuống dưới ngưỡng tồn thấp. */

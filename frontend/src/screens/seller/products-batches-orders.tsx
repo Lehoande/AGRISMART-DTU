@@ -5,6 +5,7 @@ import {
   Plus,
   Search,
   Eye,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,12 +13,14 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { SellerLayout } from "@/components/agri/seller-layout";
 import { useNav } from "@/lib/nav-store";
-import { archiveProduct, getMyOrders, getMyProducts, updateOrderStatus, type ApiProduct } from "@/lib/api-client";
+import { archiveProduct, createSellerOrder, getMyProducts, updateOrderStatus, getSellerWebOrders, saveSellerFulfillment, syncSellerShipment, getSellerTraceLabel, createSellerVariant, changeSellerVariant, type SellerWebOrder, type ApiProduct } from "@/lib/api-client";
 import { useToast } from "@/hooks/use-toast";
 import { ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, statusLabel } from "@/lib/status-labels";
 import {
   formatPrice,
 } from "@/lib/agri-data";
+import { GhnWebShipment } from "./ghn-shipment";
+import { mapApiProduct } from "@/lib/product-mapper";
 import { formatShippingAddress } from "@/lib/shipping-address";
 
 // ============================================
@@ -26,6 +29,7 @@ import { formatShippingAddress } from "@/lib/shipping-address";
 export function SellerProductsPage() {
   const navigate = useNav((s) => s.navigate);
   const { toast } = useToast();
+  const [search, setSearch] = useState("");
   const [sellerProducts, setSellerProducts] = useState<ApiProduct[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
@@ -47,7 +51,7 @@ export function SellerProductsPage() {
       <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
         <div>
           <h1 className="text-2xl font-bold mb-1">Sản phẩm của tôi</h1>
-          <p className="text-sm text-stone-500">{sellerProducts.length} sản phẩm trong cơ sở dữ liệu</p>
+          <p className="text-sm text-stone-500">{sellerProducts.filter(product => !product.variant_parent_id).length} sản phẩm trong cơ sở dữ liệu</p>
         </div>
         <Button onClick={() => navigate("seller-add-product")} className="bg-green-600 hover:bg-green-700">
           <Plus className="size-4 mr-2" /> Đăng bán mới
@@ -56,14 +60,14 @@ export function SellerProductsPage() {
 
       <div className="relative mb-6 max-w-md">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-stone-400" />
-        <Input placeholder="Tìm sản phẩm..." className="pl-10 h-10" />
+        <Input value={search} onChange={event => setSearch(event.target.value)} placeholder="Tìm sản phẩm..." className="pl-10 h-10" />
       </div>
 
       {isLoading && <p className="text-sm text-stone-500">Đang tải sản phẩm…</p>}
       {error && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       {!isLoading && !error && sellerProducts.length === 0 && <p className="rounded-xl bg-white p-6 text-sm text-stone-500">Bạn chưa có sản phẩm nào. Bấm “Đăng bán mới” để bắt đầu.</p>}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-        {sellerProducts.filter((p) => p.is_active !== false).map((p, i) => (
+        {sellerProducts.filter(p => !p.variant_parent_id && (p.is_active === undefined || !!p.is_active) && p.name.toLocaleLowerCase("vi-VN").includes(search.trim().toLocaleLowerCase("vi-VN"))).map((p, i) => (
           <motion.div
             key={p.id}
             initial={{ opacity: 0, y: 20 }}
@@ -72,7 +76,7 @@ export function SellerProductsPage() {
             className="bg-white rounded-2xl border border-stone-200 overflow-hidden hover:shadow-md transition-shadow"
           >
             <div className="relative h-40 overflow-hidden">
-              <img src={p.image_url || "/logo.svg"} alt={p.name} className="w-full h-full object-cover" />
+              <img src={mapApiProduct(p).image} alt={p.name} className="w-full h-full object-cover" />
               <Badge
                 className={`absolute top-2 left-2 ${
                   "badge-ocop"
@@ -102,6 +106,8 @@ export function SellerProductsPage() {
                   Thêm mới
                 </Button>
               </div>
+              <SellerProductActions product={p} options={sellerProducts.filter(item => item.variant_parent_id === p.id && !!item.is_active)}
+                reload={loadProducts} />
             </div>
           </motion.div>
         ))}
@@ -126,12 +132,14 @@ export function SellerBatchesPage() {
 // SELLER ORDERS
 // ============================================
 export function SellerOrdersPage() {
-  const [orders, setOrders] = useState<Array<Record<string, any>>>([]);
+  const [orders, setOrders] = useState<SellerWebOrder[]>([]);
+  const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [creatingOrder, setCreatingOrder] = useState(false);
   const { toast } = useToast();
   const loadOrders = async () => {
-    try { setOrders(await getMyOrders()); setError(""); }
+    try { setOrders(await getSellerWebOrders()); setError(""); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Không tải được đơn hàng"); }
     finally { setLoading(false); }
   };
@@ -142,15 +150,34 @@ export function SellerOrdersPage() {
   };
   return (
     <SellerLayout>
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold mb-1">Đơn hàng</h1>
-        <p className="text-sm text-stone-500">Quản lý đơn hàng từ người mua</p>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold mb-1">Đơn hàng</h1>
+          <p className="text-sm text-stone-500">Quản lý đơn hàng từ người mua và đơn tạo thủ công</p>
+          <Input className="mt-3 max-w-md" aria-label="Tìm đơn bán" placeholder="Mã đơn, tên người nhận hoặc vận đơn"
+            value={query} onChange={event => setQuery(event.target.value)} />
+        </div>
+        <Button onClick={() => setCreatingOrder(v => !v)} className="bg-green-700 hover:bg-green-800">
+          <Plus className="size-4 mr-1.5" />
+          {creatingOrder ? "Đóng form tạo đơn" : "Tạo đơn hàng mới"}
+        </Button>
       </div>
+
+      {creatingOrder && (
+        <SellerCreateOrderCard
+          onClose={() => setCreatingOrder(false)}
+          onCreated={async () => {
+            setCreatingOrder(false);
+            await loadOrders();
+          }}
+        />
+      )}
 
       {loading && <p className="text-sm text-stone-500">Đang tải đơn hàng…</p>}{error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       {!loading && !error && orders.length === 0 && <p className="rounded-lg bg-white p-5 text-sm text-stone-500">Chưa có đơn chứa sản phẩm của cửa hàng.</p>}
       <div className="space-y-3">
-        {orders.map((o, i) => {
+        {orders.filter(o => [String(o.id), o.shipping_name, o.tracking_number].some(value =>
+          value?.toLocaleLowerCase("vi-VN").includes(query.trim().replace(/^#/, "").toLocaleLowerCase("vi-VN")))).map((o, i) => {
           return (
             <motion.div
               key={o.id}
@@ -164,21 +191,26 @@ export function SellerOrdersPage() {
                   <div className="font-bold flex items-center gap-2 flex-wrap">
                     <span className="font-mono">#{o.id}</span>
                     <Badge>{statusLabel(ORDER_STATUS_LABELS, String(o.status))}</Badge>
+                    {o.order_source === "seller_manual" && (
+                      <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-200">
+                        Đơn tạo thủ công
+                      </Badge>
+                    )}
                   </div>
                   <div className="text-xs text-stone-500 mt-1">{o.created_at ? new Date(o.created_at).toLocaleString("vi-VN") : ""} · {statusLabel(PAYMENT_METHOD_LABELS, String(o.payment_method))}</div>
                 </div>
                 <div className="text-right">
-                  <div className="font-bold text-green-700">{formatPrice(Number(o.total))}</div>
+                  <div className="font-bold text-green-700">{formatPrice(Number(o.seller_subtotal))}</div>
                   <div className="text-xs text-stone-500">{statusLabel(PAYMENT_STATUS_LABELS, String(o.payment_status))}</div>
                 </div>
               </div>
 
-              <div className="text-sm font-semibold">{o.customer_name} · {formatShippingAddress(o.shipping_address)}</div>
+              <div className="text-sm font-semibold">{o.shipping_name} · {formatShippingAddress(o.shipping_address)}</div>
 
               <div className="space-y-2 mt-3">
-                {(o.items || []).map((item: Record<string, any>) => (
+                {(o.items || []).map(item => (
                   <div key={item.product_id} className="flex items-center gap-3 p-2 bg-stone-50 rounded-lg">
-                    <img src={item.image_url || "/logo.svg"} alt={item.product_name} className="size-12 rounded-lg object-cover" />
+                    <img src="/logo.svg" alt={item.product_name} className="size-12 rounded-lg object-cover" />
                     <div className="flex-1 min-w-0">
                       <div className="font-semibold text-sm line-clamp-1">{item.product_name}</div>
                       <div className="text-xs text-stone-500">
@@ -190,14 +222,409 @@ export function SellerOrdersPage() {
                 ))}
               </div>
 
-              <div className="flex gap-2 mt-3">
+              <SellerFulfillment order={o} reload={loadOrders} />
+              <div className="flex flex-wrap gap-2 mt-3">
                 {o.status === "pending" && <Button size="sm" onClick={() => updateStatus(Number(o.id), "confirmed")}>Xác nhận đơn</Button>}
                 {o.status === "confirmed" && <Button size="sm" onClick={() => updateStatus(Number(o.id), "shipping")}>Chuyển sang giao</Button>}
+                {o.status === "shipping" && (o.payment_method === "cod" || o.payment_status === "paid") && (
+                  <Button size="sm" className="bg-green-700 hover:bg-green-800" onClick={() => updateStatus(Number(o.id), "completed")}>
+                    Hoàn thành đơn
+                  </Button>
+                )}
+                {o.status === "pending" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-red-600 border-red-200 hover:bg-red-50"
+                    onClick={() => {
+                      if (window.confirm(`Hủy đơn hàng #${o.id}? Tồn kho sẽ được hoàn lại.`)) {
+                        void updateStatus(Number(o.id), "cancelled");
+                      }
+                    }}
+                  >
+                    Hủy đơn
+                  </Button>
+                )}
               </div>
             </motion.div>
           );
         })}
       </div>
     </SellerLayout>
+  );
+}
+
+
+function SellerProductActions({ product, options, reload }: { product: ApiProduct; options: ApiProduct[]; reload: () => Promise<void> }) {
+  const initial = { label: "", unit: "", price: "", stock: "" };
+  const [draft, setDraft] = useState(initial);
+  const [id, setId] = useState<number | null>(null);
+  const [label, setLabel] = useState<{ image: string; code: string } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function action(update: () => Promise<unknown>, refresh = false) {
+    setBusy(true);
+    setError("");
+    try { await update(); if (refresh) await reload(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Chưa cập nhật được sản phẩm."); }
+    finally { setBusy(false); }
+  }
+
+  return <details className="mt-3 border-t pt-2 text-sm">
+    <summary className="cursor-pointer font-semibold">Quy cách và tem QR</summary>
+    {!!error && <p role="alert" className="my-2 text-red-700">{error}</p>}
+    {options.map(option => <div key={option.id} className="my-2 space-y-1 rounded-lg border p-2">
+      <p>{option.variant_label} · {formatPrice(Number(option.price))} · Còn {option.stock} {option.unit}</p>
+      <div className="flex gap-1">
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => {
+          setId(option.id);
+          setDraft({ label: option.variant_label ?? "", unit: option.unit, price: String(option.price), stock: String(option.stock) });
+        }}>Sửa</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void action(() => archiveProduct(option.id), true)}>Ẩn</Button>
+      </div>
+    </div>)}
+    <form className="mt-2 space-y-2" onSubmit={event => {
+      event.preventDefault();
+      void action(async () => {
+        const values = { label: draft.label, unit: draft.unit, price: Number(draft.price), stock: Number(draft.stock) };
+        if (id) await changeSellerVariant(id, values);
+        else await createSellerVariant(product.id, values);
+        setId(null); setDraft(initial);
+      }, true);
+    }}>
+      <p className="font-semibold">{id ? `Sửa ${draft.label}` : "Thêm quy cách"}</p>
+      {([["label", "Tên quy cách"], ["unit", "Đơn vị"], ["price", "Giá (₫)"], ["stock", "Tồn kho"]] as const)
+        .filter(([key]) => !id || key !== "label").map(([key, title]) => <Input key={key} aria-label={title} placeholder={title}
+          required disabled={busy} value={draft[key]} type={key === "price" || key === "stock" ? "number" : "text"}
+          min={key === "price" ? 1 : key === "stock" ? 0 : undefined}
+          onChange={event => setDraft(current => ({ ...current, [key]: event.target.value }))} />)}
+      <Button type="submit" size="sm" disabled={busy}>Lưu quy cách</Button>
+      {!!id && <Button size="sm" type="button" variant="ghost" onClick={() => { setId(null); setDraft(initial); }}>Hủy sửa</Button>}
+    </form>
+    {!!product.traceability_code && <Button className="mt-3" size="sm" variant="outline" disabled={busy}
+      onClick={() => void action(async () => setLabel(await getSellerTraceLabel(product.id)))}>Xem tem QR</Button>}
+    {!!label && <div className="mt-2">
+      <img className="max-w-full" src={label.image} alt={`Tem QR ${label.code}`} width={180} height={180} />
+      <a className="text-green-800 underline" href={label.image} download={`tem-${product.id}.png`}>Tải tem PNG</a>
+    </div>}
+  </details>;
+}
+
+function SellerFulfillment({ order, reload }: { order: SellerWebOrder; reload: () => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [carrier, setCarrier] = useState(order.carrier ?? "");
+  const [tracking, setTracking] = useState(order.tracking_number ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function action(sync: boolean) {
+    setError("");
+    setBusy(true);
+    try {
+      if (sync) await syncSellerShipment(order.id);
+      else await saveSellerFulfillment(order.id, carrier, tracking);
+      setEditing(false);
+      await reload();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Không cập nhật được vận đơn."); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="mt-4 space-y-2 rounded-xl border p-3 text-sm">
+    <p className="font-semibold">Đóng gói và vận chuyển</p>
+    {!!order.ghn_pickup_label && <p>{order.ghn_pickup_label}</p>}
+    {order.ghn_fee != null && <p>Phí GHN · {formatPrice(Number(order.ghn_fee))}</p>}
+    {!!order.packed_at && <p>Đã đóng gói</p>}
+    {!!order.tracking_number && <p>{order.carrier} · {order.tracking_number}</p>}
+    {!!order.estimated_delivery_at && order.carrier_status !== "delivered" &&
+      <p>Dự kiến giao · {new Date(order.estimated_delivery_at).toLocaleString("vi-VN")}</p>}
+    {!!error && <p role="alert" className="text-red-700">{error}</p>}
+    {creating ? <GhnWebShipment order={order} onClose={() => setCreating(false)}
+      onCreated={async () => { setCreating(false); await reload(); }} /> : editing ? <form className="flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); void action(false); }}>
+      <Input className="w-40" aria-label="Hãng vận chuyển" placeholder="Hãng vận chuyển" value={carrier}
+        onChange={event => setCarrier(event.target.value)} maxLength={80} disabled={busy} />
+      <Input className="w-40" aria-label="Mã vận đơn" placeholder="Mã vận đơn" value={tracking}
+        onChange={event => setTracking(event.target.value)} maxLength={100} disabled={busy} />
+      <Button type="submit" size="sm" disabled={busy}>Lưu đóng gói</Button>
+      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>Đóng</Button>
+    </form> : <div className="flex flex-wrap gap-2">
+      {order.ghn_can_create && !order.tracking_number && ["confirmed", "shipping"].includes(order.status) &&
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => setCreating(true)}>Tạo vận đơn GHN</Button>}
+      {!order.ghn_client_code && ["confirmed", "shipping"].includes(order.status) &&
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => { setCarrier(order.carrier ?? ""); setTracking(order.tracking_number ?? ""); setEditing(true); }}>
+          {order.packed_at ? "Sửa vận đơn" : "Đóng gói / nhập vận đơn"}
+        </Button>}
+      {order.ghn_connected && !!order.tracking_number && order.carrier?.trim().toLowerCase() === "ghn" && order.status !== "cancelled" &&
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => void action(true)}>Đồng bộ GHN</Button>}
+    </div>}
+  </div>;
+}
+
+function SellerCreateOrderCard({ onCreated, onClose }: { onCreated: () => Promise<void>; onClose: () => void }) {
+  const { toast } = useToast();
+  const [products, setProducts] = useState<ApiProduct[]>([]);
+  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState({
+    shipping_name: "",
+    shipping_phone: "",
+    shipping_address: "",
+    payment_method: "cod" as "cod" | "banking",
+    status: "confirmed" as "confirmed" | "pending",
+    shipping_fee: "0",
+  });
+  const [lines, setLines] = useState<Array<{ product_id: string; quantity: number }>>([
+    { product_id: "", quantity: 1 },
+  ]);
+
+  useEffect(() => {
+    let active = true;
+    getMyProducts()
+      .then((rows) => {
+        if (!active) return;
+        const available = rows.filter((p) => !!p.is_active && Number(p.stock) > 0);
+        setProducts(available);
+        if (available.length > 0) {
+          setLines([{ product_id: String(available[0].id), quantity: 1 }]);
+        }
+      })
+      .catch(() => {
+        if (active) setError("Không tải được danh sách sản phẩm.");
+      })
+      .finally(() => {
+        if (active) setLoadingProducts(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  const productMap = new Map(products.map((p) => [String(p.id), p]));
+  const subtotal = lines.reduce((sum, line) => {
+    const prod = productMap.get(line.product_id);
+    return sum + (prod ? Number(prod.price) * line.quantity : 0);
+  }, 0);
+  const shippingFee = Math.max(0, Math.round(Number(form.shipping_fee) || 0));
+  const total = subtotal + shippingFee;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    const validItems = lines
+      .filter((l) => l.product_id && l.quantity > 0)
+      .map((l) => ({ product_id: Number(l.product_id), quantity: l.quantity }));
+    if (!validItems.length) {
+      setError("Vui lòng chọn ít nhất 1 sản phẩm còn tồn kho.");
+      return;
+    }
+    if (new Set(validItems.map((i) => i.product_id)).size !== validItems.length) {
+      setError("Mỗi sản phẩm chỉ nên xuất hiện 1 dòng trong đơn.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const created = await createSellerOrder({
+        shipping_name: form.shipping_name.trim(),
+        shipping_phone: form.shipping_phone.trim(),
+        shipping_address: form.shipping_address.trim(),
+        payment_method: form.payment_method,
+        status: form.status,
+        shipping_fee: shippingFee,
+        items: validItems,
+      });
+      toast({ title: `Đã tạo đơn hàng #${created.id}`, description: `Tổng tiền ${formatPrice(created.total)}` });
+      await onCreated();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Không thể tạo đơn hàng mới.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Card className="mb-6 p-5 border-green-200 bg-white">
+      <div className="flex items-center justify-between mb-4">
+        <div>
+          <h2 className="text-lg font-bold">Tạo đơn hàng mới</h2>
+          <p className="text-xs text-stone-500">Tạo đơn trực tiếp cho khách và tự động trừ tồn kho trong hệ thống.</p>
+        </div>
+        <Button type="button" size="sm" variant="ghost" onClick={onClose}>Đóng</Button>
+      </div>
+
+      {error && <p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+
+      {loadingProducts ? (
+        <p className="text-sm text-stone-500">Đang tải sản phẩm của gian hàng…</p>
+      ) : products.length === 0 ? (
+        <p className="text-sm text-amber-700 bg-amber-50 p-3 rounded-lg">
+          Gian hàng chưa có sản phẩm đang bán còn tồn kho để tạo đơn.
+        </p>
+      ) : (
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-stone-600">Tên người nhận *</label>
+              <Input
+                required
+                value={form.shipping_name}
+                onChange={(e) => setForm((f) => ({ ...f, shipping_name: e.target.value }))}
+                placeholder="Nguyễn Văn A"
+                className="mt-1"
+                disabled={submitting}
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-stone-600">Số điện thoại *</label>
+              <Input
+                required
+                value={form.shipping_phone}
+                onChange={(e) => setForm((f) => ({ ...f, shipping_phone: e.target.value }))}
+                placeholder="0901234567"
+                className="mt-1"
+                disabled={submitting}
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-stone-600">Địa chỉ giao hàng *</label>
+              <Input
+                required
+                value={form.shipping_address}
+                onChange={(e) => setForm((f) => ({ ...f, shipping_address: e.target.value }))}
+                placeholder="Số nhà, đường, xã/phường, tỉnh/thành"
+                className="mt-1"
+                disabled={submitting}
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-stone-600">Thanh toán</label>
+              <select
+                value={form.payment_method}
+                onChange={(e) => setForm((f) => ({ ...f, payment_method: e.target.value as "cod" | "banking" }))}
+                className="mt-1 w-full h-9 rounded-md border border-stone-200 bg-white px-3 text-sm"
+                disabled={submitting}
+              >
+                <option value="cod">Thanh toán khi nhận hàng (COD)</option>
+                <option value="banking">Chuyển khoản ngân hàng</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-stone-600">Trạng thái ban đầu</label>
+              <select
+                value={form.status}
+                onChange={(e) => setForm((f) => ({ ...f, status: e.target.value as "confirmed" | "pending" }))}
+                className="mt-1 w-full h-9 rounded-md border border-stone-200 bg-white px-3 text-sm"
+                disabled={submitting}
+              >
+                <option value="confirmed">Đã xác nhận</option>
+                <option value="pending">Chờ xác nhận</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-stone-600">Phí vận chuyển (₫)</label>
+              <Input
+                type="number"
+                min={0}
+                value={form.shipping_fee}
+                onChange={(e) => setForm((f) => ({ ...f, shipping_fee: e.target.value }))}
+                className="mt-1"
+                disabled={submitting}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2 border-t pt-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold">Sản phẩm trong đơn</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={submitting || lines.length >= products.length}
+                onClick={() => {
+                  const unused = products.find((p) => !lines.some((l) => l.product_id === String(p.id)));
+                  if (unused) setLines((prev) => [...prev, { product_id: String(unused.id), quantity: 1 }]);
+                }}
+              >
+                <Plus className="size-3.5 mr-1" /> Thêm sản phẩm
+              </Button>
+            </div>
+
+            {lines.map((line, index) => {
+              const selected = productMap.get(line.product_id);
+              const maxStock = selected ? Math.max(1, Number(selected.stock)) : 1;
+              return (
+                <div key={index} className="flex flex-wrap items-center gap-2 bg-stone-50 p-2.5 rounded-lg">
+                  <select
+                    value={line.product_id}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const prod = productMap.get(nextId);
+                      const nextMax = prod ? Math.max(1, Number(prod.stock)) : 1;
+                      setLines((prev) =>
+                        prev.map((item, idx) =>
+                          idx === index ? { product_id: nextId, quantity: Math.min(item.quantity, nextMax) } : item
+                        )
+                      );
+                    }}
+                    className="flex-1 min-w-48 h-9 rounded-md border border-stone-200 bg-white px-2.5 text-sm"
+                    disabled={submitting}
+                  >
+                    {products.map((p) => (
+                      <option key={p.id} value={String(p.id)}>
+                        {p.name} — {formatPrice(Number(p.price))} (Còn {p.stock} {p.unit})
+                      </option>
+                    ))}
+                  </select>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={maxStock}
+                    value={line.quantity}
+                    onChange={(e) => {
+                      const raw = Math.floor(Number(e.target.value) || 1);
+                      const clamped = Math.min(maxStock, Math.max(1, raw));
+                      setLines((prev) =>
+                        prev.map((item, idx) => (idx === index ? { ...item, quantity: clamped } : item))
+                      );
+                    }}
+                    className="w-24 h-9 bg-white"
+                    disabled={submitting}
+                  />
+                  <span className="text-sm font-semibold text-green-700 min-w-24 text-right">
+                    {formatPrice((selected ? Number(selected.price) : 0) * line.quantity)}
+                  </span>
+                  {lines.length > 1 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="text-red-500 hover:text-red-700"
+                      disabled={submitting}
+                      onClick={() => setLines((prev) => prev.filter((_, idx) => idx !== index))}
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+            <div className="text-sm">
+              <span className="text-stone-500">Tổng thanh toán: </span>
+              <b className="text-lg text-green-700">{formatPrice(total)}</b>
+            </div>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" onClick={onClose} disabled={submitting}>Hủy</Button>
+              <Button type="submit" className="bg-green-700 hover:bg-green-800" disabled={submitting}>
+                {submitting ? "Đang tạo đơn…" : "Xác nhận tạo đơn"}
+              </Button>
+            </div>
+          </div>
+        </form>
+      )}
+    </Card>
   );
 }

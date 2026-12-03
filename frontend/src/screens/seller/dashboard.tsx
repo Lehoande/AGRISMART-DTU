@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { DollarSign, Package, ShoppingCart, Warehouse, AlertCircle, Clock } from "lucide-react";
+import { DollarSign, Package, ShoppingCart, Warehouse, AlertCircle, Clock, Eye, PackageCheck } from "lucide-react";
 import { SellerLayout } from "@/components/agri/seller-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,8 @@ type Summary = {
   inventory_units: number;
   orders: number;
   revenue: number;
+  units_sold?: number;
+  total_visits?: number;
   seller: {
     farm_name: string;
     status: string;
@@ -57,13 +59,25 @@ export function SellerDashboardPage() {
 
   if (needsStore) return <SellerLayout><main className="mx-auto max-w-2xl rounded-2xl border bg-white p-6"><h1 className="text-2xl font-bold">Bạn chưa có gian hàng</h1><p className="mt-2 text-sm text-stone-600">Tài khoản hiện tại là tài khoản người mua. Hãy tạo gian hàng để kích hoạt quyền người bán và xem bảng điều khiển.</p><Button className="mt-5" onClick={() => navigate("seller-signup")}>Tạo gian hàng</Button></main></SellerLayout>;
   const metrics = [
-    { label: "Doanh thu trên đơn hoàn tất", value: formatPrice(Number(summary?.revenue || 0)), icon: DollarSign },
-    { label: "Đơn có sản phẩm của bạn", value: String(summary?.orders || 0), icon: ShoppingCart },
-    { label: "Sản phẩm đang bán", value: String(summary?.products || 0), icon: Package },
-    { label: "Tổng tồn kho", value: String(summary?.inventory_units || 0), icon: Warehouse },
+    { label: "Doanh thu trên đơn hợp lệ", value: formatPrice(Number(summary?.revenue || 0)), icon: DollarSign, tone: "bg-green-50 text-green-700" },
+    { label: "Đơn có sản phẩm của bạn", value: String(summary?.orders || 0), icon: ShoppingCart, tone: "bg-amber-50 text-amber-700" },
+    { label: "Sản phẩm đã bán", value: String(summary?.units_sold || 0), icon: PackageCheck, tone: "bg-emerald-50 text-emerald-700" },
+    { label: "Lượt truy cập gian hàng", value: String(summary?.total_visits || 0), icon: Eye, tone: "bg-sky-50 text-sky-700" },
+    { label: "Sản phẩm đang bán", value: String(summary?.products || 0), icon: Package, tone: "bg-lime-50 text-lime-700" },
+    { label: "Tổng tồn kho", value: String(summary?.inventory_units || 0), icon: Warehouse, tone: "bg-stone-100 text-stone-700" },
   ];
   return <SellerLayout><main className="space-y-6">
-    <div><h1 className="text-2xl font-bold">Tổng quan cửa hàng</h1><p className="mt-1 text-sm text-stone-500">{summary?.seller?.farm_name || "Thông tin cửa hàng"} · Dữ liệu thực từ hệ thống</p></div>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 className="text-2xl font-bold text-stone-900">Tổng quan cửa hàng</h1>
+        <p className="mt-1 text-sm text-stone-500">{summary?.seller?.farm_name || "Thông tin cửa hàng"} · Dữ liệu thực từ hệ thống</p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" className="bg-green-700 hover:bg-green-800" onClick={() => navigate("seller-add-product")}>Đăng sản phẩm</Button>
+        <Button size="sm" variant="outline" onClick={() => navigate("seller-orders")}>Quản lý đơn hàng</Button>
+        <Button size="sm" variant="outline" onClick={() => navigate("seller-revenue")}>Doanh thu &amp; biểu đồ</Button>
+      </div>
+    </div>
     {loading && <p className="text-sm text-stone-500">Đang tải…</p>}{error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {summary?.seller?.status === "pending" && (
       <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
@@ -94,7 +108,7 @@ export function SellerDashboardPage() {
         </div>
       </div>
     )}
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{metrics.map((metric) => <section key={metric.label} className="rounded-xl border bg-white p-4"><metric.icon className="mb-3 size-5 text-green-700"/><div className="text-xl font-bold">{metric.value}</div><div className="text-xs text-stone-500">{metric.label}</div></section>)}</div>
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{metrics.map((metric) => <section key={metric.label} className="rounded-2xl border border-stone-200/90 bg-white p-5 shadow-xs hover:shadow-md transition-shadow"><div className={`mb-3 inline-flex size-10 items-center justify-center rounded-xl ${metric.tone}`}><metric.icon className="size-5"/></div><div className="text-2xl font-bold text-stone-900">{metric.value}</div><div className="mt-0.5 text-xs text-stone-500">{metric.label}</div></section>)}</div>
     <section className="rounded-2xl border bg-white p-5"><h2 className="mb-4 text-lg font-bold">Đơn gần đây</h2>{!loading && orders.length === 0 && <p className="text-sm text-stone-500">Chưa có đơn chứa sản phẩm của cửa hàng.</p>}<div className="divide-y">{orders.map((order) => <div key={order.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><div><b>Đơn #{order.id}</b><div className="text-xs text-stone-500">{order.customer_name} · {new Date(order.created_at).toLocaleString("vi-VN")}</div></div><div className="flex items-center gap-3"><Badge>{statusLabel(ORDER_STATUS_LABELS, order.status)}</Badge><b>{formatPrice(Number(order.total))}</b></div></div>)}</div></section>
 
     <ResubmitCccdModal

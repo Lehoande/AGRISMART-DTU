@@ -5,6 +5,7 @@ const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
 const { STATUSES } = require('../services/orderStatus');
+const { serializeTracking } = require('../services/ghnTracking');
 const orderService = require('../services/orderService');
 
 const STAFF = ['staff', 'manager', 'admin'];
@@ -22,6 +23,32 @@ const checkoutHandler = asyncHandler(async (req, res) => {
   const idempotencyKey = String(req.get('Idempotency-Key') || '').trim();
   if (idempotencyKey && !/^[0-9a-f-]{36}$/i.test(idempotencyKey)) throw new AppError(400, 'Idempotency-Key không hợp lệ');
 
+  const pointsUsed = req.body.points_used ?? 0;
+  if (!Number.isSafeInteger(pointsUsed) || pointsUsed < 0 || pointsUsed > 2147483647) {
+    throw new AppError(400, 'Số điểm sử dụng không hợp lệ.');
+  }
+  if (pointsUsed && (req.user.role !== 'customer' || !idempotencyKey)) {
+    throw new AppError(400, 'Điểm chỉ dùng được trong đơn mua có mã yêu cầu.');
+  }
+
+  let items;
+  if (req.body.items !== undefined) {
+    if (!idempotencyKey) throw new AppError(400, 'Cần mã yêu cầu đặt hàng.');
+    if (!Array.isArray(req.body.items) || !req.body.items.length || req.body.items.length > 100) {
+      throw new AppError(400, 'Chọn từ 1 đến 100 sản phẩm.');
+    }
+    if (payment_method === 'banking' && !['BANK_NAME', 'BANK_BIN', 'BANK_ACCOUNT_NO', 'BANK_ACCOUNT_NAME'].every(key => process.env[key])) {
+      throw new AppError(400, 'Chuyển khoản ngân hàng hiện chưa sẵn sàng.');
+    }
+    items = req.body.items.map(item => ({
+      product_id: positiveInt(item?.product_id, 'product_id'),
+      quantity: positiveInt(item?.quantity, 'quantity'),
+    }));
+    if (new Set(items.map(item => item.product_id)).size !== items.length) {
+      throw new AppError(400, 'Danh sách đặt hàng có sản phẩm trùng lặp.');
+    }
+  }
+
   const order = await orderService.checkout(req.user.id, {
     shipping_name: String(shipping_name).trim(), shipping_phone: String(shipping_phone).trim(),
     shipping_address: String(shipping_address).trim(),
@@ -29,7 +56,7 @@ const checkoutHandler = asyncHandler(async (req, res) => {
     shipping_ward: shipping_ward ? String(shipping_ward).trim() : null,
     shipping_district: shipping_district ? String(shipping_district).trim() : null,
     shipping_province: shipping_province ? String(shipping_province).trim() : null,
-    payment_method, promo_code: promo_code ? String(promo_code).trim().toUpperCase() : null,
+    items, payment_method, points_used: pointsUsed, promo_code: promo_code ? String(promo_code).trim().toUpperCase() : null,
   }, idempotencyKey || null);
   res.status(201).json(order);
 });
@@ -64,6 +91,19 @@ router.get('/', asyncHandler(async (req, res) => {
     for (const o of orders) o.items = items.filter((i) => i.order_id === o.id).map(({ order_id, ...rest }) => rest);
   }
   res.json(orders);
+}));
+
+router.get('/:id/shipments', asyncHandler(async (req, res) => {
+  const orderId = positiveInt(req.params.id, 'order_id');
+  const [[owned]] = await pool.query('SELECT id FROM orders WHERE id = ? AND user_id = ?', [orderId, req.user.id]);
+  if (!owned) throw new AppError(404, 'Không tìm thấy đơn hàng.');
+  const [rows] = await pool.query(
+    `SELECT u.name AS seller_name, ss.packed_at, ss.carrier, ss.tracking_number, ss.carrier_status, ss.carrier_history,
+            DATE_FORMAT(ss.estimated_delivery_at, '%Y-%m-%dT%H:%i:%sZ') AS estimated_delivery_at,
+            DATE_FORMAT(ss.carrier_synced_at, '%Y-%m-%dT%H:%i:%sZ') AS carrier_synced_at
+     FROM seller_shipments ss JOIN users u ON u.id=ss.seller_id WHERE ss.order_id = ? ORDER BY ss.seller_id`, [orderId],
+  );
+  res.json(rows.map(serializeTracking));
 }));
 
 // GET /api/orders/:id  (kèm items + lịch sử trạng thái)
