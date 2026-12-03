@@ -1,0 +1,20 @@
+CREATE TABLE IF NOT EXISTS phone_verification_challenges (
+  user_id BIGINT UNSIGNED PRIMARY KEY,
+  phone VARCHAR(16) CHARACTER SET ascii NOT NULL,
+  nonce CHAR(36) CHARACTER SET ascii NOT NULL,
+  provider_sid CHAR(34) CHARACTER SET ascii NULL,
+  requested_at DATETIME NOT NULL,
+  expires_at DATETIME NOT NULL,
+  send_day DATE NOT NULL,
+  sends TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  checking_until DATETIME NULL,
+  consumed_at DATETIME NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS phone_verification_limits (
+  phone VARCHAR(16) CHARACTER SET ascii PRIMARY KEY,
+  send_day DATE NOT NULL,
+  sends TINYINT UNSIGNED NOT NULL
+);

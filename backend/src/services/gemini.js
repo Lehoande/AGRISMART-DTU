@@ -5,7 +5,7 @@ const configuredModel = () => {
   return process.env.GEMINI_MODEL || 'gemini-3.8-flash';
 };
 
-async function generateWithOpenAI({ prompt, systemInstruction, maxOutputTokens = 500 }) {
+async function generateWithOpenAI({ prompt, systemInstruction, image, maxOutputTokens = 500 }) {
   const apiKey = String(process.env.OPENAI_API_KEY || '').trim();
   if (!apiKey) throw new AppError(503, 'Chưa cấu hình OpenAI API key.');
 
@@ -14,7 +14,13 @@ async function generateWithOpenAI({ prompt, systemInstruction, maxOutputTokens =
   if (systemInstruction) {
     messages.push({ role: 'system', content: systemInstruction });
   }
-  messages.push({ role: 'user', content: prompt });
+  messages.push({
+    role: 'user',
+    content: image ? [
+      { type: 'text', text: prompt },
+      { type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${image.data}` } },
+    ] : prompt,
+  });
 
   let response;
   try {
@@ -46,7 +52,7 @@ async function generateWithOpenAI({ prompt, systemInstruction, maxOutputTokens =
   return { text, model, provider: 'openai' };
 }
 
-async function generateWithGemini({ prompt, systemInstruction, maxOutputTokens = 500 }) {
+async function generateWithGemini({ prompt, systemInstruction, image, maxOutputTokens = 500 }) {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) throw new AppError(503, 'Chưa cấu hình Gemini API key.');
 
@@ -60,7 +66,10 @@ async function generateWithGemini({ prompt, systemInstruction, maxOutputTokens =
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
           model: geminiModel,
-          input: prompt,
+          input: image ? [
+            { type: 'text', text: prompt },
+            { type: 'image', data: image.data, mime_type: image.mimeType },
+          ] : prompt,
           system_instruction: systemInstruction,
           generation_config: { max_output_tokens: maxOutputTokens },
         }),
@@ -95,21 +104,21 @@ async function generateWithGemini({ prompt, systemInstruction, maxOutputTokens =
   return { text, model: geminiModel, provider: 'gemini' };
 }
 
-async function generateText({ prompt, systemInstruction, maxOutputTokens = 500 }) {
+async function generateText({ prompt, systemInstruction, image, maxOutputTokens = 500 }) {
   if (process.env.OPENAI_API_KEY) {
     try {
-      return await generateWithOpenAI({ prompt, systemInstruction, maxOutputTokens });
+      return await generateWithOpenAI({ prompt, systemInstruction, image, maxOutputTokens });
     } catch (openAiError) {
       console.warn('[AI:Provider] OpenAI ChatGPT error:', openAiError.message);
       if (process.env.GEMINI_API_KEY) {
         console.warn('[AI:Provider] Fallback sang Gemini...');
-        return await generateWithGemini({ prompt, systemInstruction, maxOutputTokens });
+        return await generateWithGemini({ prompt, systemInstruction, image, maxOutputTokens });
       }
       throw openAiError;
     }
   }
 
-  return await generateWithGemini({ prompt, systemInstruction, maxOutputTokens });
+  return await generateWithGemini({ prompt, systemInstruction, image, maxOutputTokens });
 }
 
 module.exports = { generateText, configuredModel, generateWithOpenAI, generateWithGemini };

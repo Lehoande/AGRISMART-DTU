@@ -8,7 +8,9 @@ import { BuyerHeader } from "@/components/agri/buyer-header";
 import { useToast } from "@/hooks/use-toast";
 import { useNav } from "@/lib/nav-store";
 import { formatPrice } from "@/lib/agri-data";
-import { cancelOrder, deleteMyReview, getMyOrders, getMyProductReview, getOrderDetail, startPayment, submitReview } from "@/lib/api-client";
+import { useCart } from "@/lib/cart-store";
+import { mapApiProduct } from "@/lib/product-mapper";
+import { cancelOrder, getApiProduct, getBuyerPoints, getBuyerShipments, type BuyerPoints, type BuyerShipment, deleteMyReview, getMyOrders, getMyProductReview, getOrderDetail, startPayment, submitReview } from "@/lib/api-client";
 import { ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, statusLabel } from "@/lib/status-labels";
 
 type OrderItem = { product_id: number; product_name: string; unit_price: number; quantity: number; image_url?: string | null };
@@ -39,14 +41,40 @@ export function BuyerOrdersPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [reordering, setReordering] = useState<number | null>(null);
+  const [points, setPoints] = useState<BuyerPoints | null>(null);
+  const [pointsOpen, setPointsOpen] = useState(false);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
   useEffect(() => {
     let active = true;
+    void getBuyerPoints().then(row => { if (active) setPoints(row); }).catch(() => {});
     getMyOrders("buyer").then((rows) => { if (active) setOrders(rows as Order[]); })
       .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : "Không tải được đơn hàng"); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, []);
+  const reorder = async (order: Order) => {
+    if (reordering !== null) return;
+    setReordering(order.id);
+    try {
+      const latest = await Promise.allSettled(order.items.map(item => getApiProduct(item.product_id)));
+      let added = 0;
+      for (const [index, result] of latest.entries()) {
+        if (result.status !== "fulfilled") continue;
+        const product = mapApiProduct(result.value);
+        const cart = useCart.getState();
+        const inCart = cart.items.find(item => item.product.id === product.id)?.quantity ?? 0;
+        const quantity = Math.min(Number(order.items[index].quantity), Math.max(0, Number(product.stock) - inCart));
+        if (quantity > 0) { cart.addItem(product, quantity); added += quantity; }
+      }
+      if (!added) throw new Error("Các mặt hàng trong đơn hiện không đủ tồn kho để thêm vào giỏ.");
+      const wanted = order.items.reduce((total, item) => total + Number(item.quantity), 0);
+      if (added < wanted) toast({ title: "Đã thêm phần còn hàng", description: "Một số mặt hàng đã hết hoặc thiếu số lượng." });
+      navigate("buyer-cart");
+    } catch (reason) {
+      toast({ title: "Chưa thể mua lại", description: reason instanceof Error ? reason.message : "Hãy thử lại.", variant: "destructive" });
+    } finally { setReordering(null); }
+  };
   const retryPayment = async (order: Order) => {
     try {
       const result = await startPayment(order.id, order.payment_method as "vnpay" | "momo");
@@ -65,23 +93,70 @@ export function BuyerOrdersPage() {
   return <div className="min-h-screen bg-stone-50 pb-20"><BuyerHeader /><main className="mx-auto max-w-5xl px-4 py-8">
     <div className="mb-6 flex items-center gap-2 text-xs text-stone-500"><button onClick={() => navigate("buyer-home")}><HomeIcon className="mr-1 inline size-3.5" />Trang chủ</button><ChevronRight className="size-3" /><span className="font-semibold text-stone-900">Đơn hàng</span></div>
     <h1 className="mb-1 text-3xl font-bold">Đơn hàng của tôi</h1><p className="mb-6 text-sm text-stone-500">Dữ liệu và trạng thái lấy từ hệ thống đơn hàng.</p>
+    {!!points && <section className="mb-5 rounded-xl border bg-white p-4">
+      <div className="flex items-center justify-between gap-3"><b>Điểm AgriSmart · {points.balance} điểm</b>
+        <Button variant="outline" size="sm" onClick={() => setPointsOpen(value => !value)}>{pointsOpen ? "Đóng lịch sử" : "Lịch sử điểm"}</Button>
+      </div>
+      {pointsOpen && <ul className="mt-3 divide-y text-sm">
+        {!points.history.length && <li>Chưa có giao dịch điểm.</li>}
+        {points.history.map(row => <li key={row.id} className="flex justify-between gap-2 py-2">
+          <button type="button" className="text-green-800" onClick={() => navigate("buyer-order-tracking", { orderId: String(row.order_id) })}>
+            Đơn #{row.order_id} · {date(row.created_at)}
+          </button><span>{row.points > 0 ? "+" : ""}{row.points} điểm</span>
+        </li>)}
+      </ul>}
+    </section>}
     {loading && <p className="text-sm text-stone-500">Đang tải đơn hàng…</p>}{error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {!loading && !error && orders.length === 0 && <p className="rounded-xl bg-white p-6 text-stone-500">Bạn chưa có đơn hàng.</p>}
     <div className="space-y-4">{orders.map((order) => <article key={order.id} className="rounded-2xl border border-stone-200 bg-white p-5">
       <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="font-bold">Đơn #{order.id} <Badge className="ml-2">{statusLabel(STATUS_LABELS, order.status)}</Badge></div><div className="mt-1 text-xs text-stone-500">{date(order.created_at)} · {statusLabel(PAYMENT_METHOD_LABELS, order.payment_method)} · {statusLabel(PAYMENT_STATUS_LABELS, order.payment_status)}</div>{order.payment_method === "banking" && order.payment_status !== "paid" && order.bank_transfer_claimed_at && <p className="mt-1 text-xs font-medium text-amber-700">Bạn đã báo chuyển khoản · Đang chờ đối soát</p>}</div><div className="text-right font-bold text-green-700">{money(order.total)}</div></div>
       <div className="my-4 space-y-2">{(order.items || []).map((item) => <div key={item.product_id} className="flex items-center gap-3 rounded-lg bg-stone-50 p-2"><img className="size-12 rounded object-cover" src={item.image_url || "/logo.svg"} alt=""/><div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{item.product_name}</div><div className="text-xs text-stone-500">{item.quantity} × {money(item.unit_price)}</div></div></div>)}</div>
-      <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => navigate("buyer-order-tracking", { orderId: String(order.id) })}><Truck className="mr-1 size-4"/>Theo dõi</Button>{order.payment_status !== "paid" && order.status === "pending" && ["vnpay", "momo"].includes(order.payment_method) && <Button size="sm" onClick={() => void retryPayment(order)}><CreditCard className="mr-1 size-4"/>Thanh toán lại</Button>}{order.status === "completed" && <Button variant="outline" size="sm" onClick={() => navigate("buyer-review", { orderId: String(order.id) })}><Star className="mr-1 size-4"/>Đánh giá</Button>}{order.status === "pending" && order.payment_status !== "paid" && <Button variant="outline" size="sm" disabled={cancellingId === order.id} onClick={() => void cancel(order)}>{cancellingId === order.id ? "Đang hủy…" : "Hủy đơn"}</Button>}<Button variant="outline" size="sm" onClick={() => navigate("buyer-complaint", { orderId: String(order.id) })}>Gửi khiếu nại</Button></div>
+      <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => navigate("buyer-order-tracking", { orderId: String(order.id) })}><Truck className="mr-1 size-4"/>Theo dõi</Button>{order.payment_status !== "paid" && order.status === "pending" && ["vnpay", "momo"].includes(order.payment_method) && <Button size="sm" onClick={() => void retryPayment(order)}><CreditCard className="mr-1 size-4"/>Thanh toán lại</Button>}{order.status === "completed" && <Button variant="outline" size="sm" onClick={() => navigate("buyer-review", { orderId: String(order.id) })}><Star className="mr-1 size-4"/>Đánh giá</Button>}{order.status === "pending" && order.payment_status !== "paid" && <Button variant="outline" size="sm" disabled={cancellingId === order.id} onClick={() => void cancel(order)}>{cancellingId === order.id ? "Đang hủy…" : "Hủy đơn"}</Button>}{["completed", "cancelled"].includes(order.status) && <Button variant="outline" size="sm"
+        disabled={reordering !== null} onClick={() => void reorder(order)}>{reordering === order.id ? "Đang kiểm tra…" : "Mua lại"}</Button>}<Button variant="outline" size="sm" onClick={() => navigate("buyer-complaint", { orderId: String(order.id) })}>Hỗ trợ đơn hàng</Button></div>
     </article>)}</div>
   </main></div>;
 }
 
+const carrierLabels: Record<string, string> = {
+  ready_to_pick: "Chờ lấy hàng", picking: "Đang đến lấy hàng", picked: "Đã lấy hàng", storing: "Đang ở kho",
+  sorting: "Đang phân loại", transporting: "Đang vận chuyển", delivering: "Đang giao", delivered: "Đã giao",
+  delivery_fail: "Giao chưa thành công", waiting_to_return: "Chờ trả về", returning: "Đang trả về",
+  returned: "Đã trả về", cancel: "Vận đơn đã hủy", exception: "Hãng giao hàng báo sự cố",
+};
+
 export function BuyerOrderTrackingPage() {
   const navigate = useNav((state) => state.navigate);
   const { order, loading, error } = useSelectedOrder();
+  const [shipments, setShipments] = useState<BuyerShipment[]>([]);
+  const [shipmentError, setShipmentError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const orderId = order?.id;
+  useEffect(() => {
+    if (!orderId) return;
+    let active = true;
+    setShipmentError("");
+    void getBuyerShipments(orderId).then(rows => { if (active) setShipments(rows); })
+      .catch(reason => { if (active) setShipmentError(reason instanceof Error ? reason.message : "Chưa tải được thông tin vận chuyển."); });
+    return () => { active = false; };
+  }, [orderId, refresh]);
   return <div className="min-h-screen bg-stone-50 pb-20"><BuyerHeader/><main className="mx-auto max-w-4xl space-y-5 px-4 py-8">
     <Button variant="ghost" onClick={() => navigate("buyer-orders")}><ArrowLeft className="mr-2 size-4"/>Quay lại đơn hàng</Button>
     {loading && <p className="text-sm text-stone-500">Đang tải…</p>}{error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {order && <><section className="rounded-2xl border bg-white p-6"><div className="flex flex-wrap justify-between gap-3"><div><h1 className="text-2xl font-bold">Theo dõi đơn #{order.id}</h1><p className="mt-1 text-sm text-stone-500">Đặt lúc {date(order.created_at)}</p></div><Badge>{statusLabel(STATUS_LABELS, order.status)}</Badge></div><p className="mt-4 font-bold text-green-700">Tổng tiền: {money(order.total)}</p></section>
+      <section className="space-y-3 rounded-2xl border bg-white p-6">
+        <div className="flex items-center justify-between gap-3"><h2 className="text-lg font-bold">Vận chuyển</h2>
+          <Button size="sm" variant="outline" onClick={() => setRefresh(value => value + 1)}>Tải lại</Button></div>
+        {!!shipmentError && <p role="alert" className="text-sm text-red-700">{shipmentError}</p>}
+        {!shipments.length && !shipmentError && <p className="text-sm text-stone-500">Chưa có vận đơn cập nhật.</p>}
+        {shipments.map((row, index) => <div key={index} className="space-y-1 rounded-lg border p-3 text-sm">
+          <b>{row.seller_name}</b>
+          {!!row.tracking_number && <p>{row.carrier} · {row.tracking_number}</p>}
+          {!!row.carrier_status && <p>{carrierLabels[row.carrier_status] ?? "Hãng giao hàng đã cập nhật"}</p>}
+          {!!row.estimated_delivery_at && row.carrier_status !== "delivered" && <p>Dự kiến giao · {date(row.estimated_delivery_at)}</p>}
+          {!!row.carrier_history?.length && <ul className="list-inside list-disc">{row.carrier_history.map((event, i) =>
+            <li key={i}>{date(event.at)} · {carrierLabels[event.status] ?? "Hãng giao hàng đã cập nhật"}</li>)}</ul>}
+        </div>)}
+      </section>
       <section className="rounded-2xl border bg-white p-6"><h2 className="mb-4 text-lg font-bold">Lịch sử trạng thái</h2>{order.history?.length ? <ol className="space-y-4">{order.history.map((entry, i) => <li key={`${entry.to_status}-${i}`} className="flex items-start gap-3"><div className="mt-1 rounded-full bg-green-100 p-2"><CheckCircle2 className="size-4 text-green-700"/></div><div><div className="font-semibold">{STATUS_LABELS[entry.to_status] || entry.to_status}</div><div className="text-xs text-stone-500">{date(entry.created_at)}</div></div></li>)}</ol> : <p className="text-sm text-stone-500"><Clock className="mr-2 inline size-4"/>Chưa có lịch sử cập nhật.</p>}</section>
       <section className="rounded-2xl border bg-white p-6"><h2 className="mb-4 text-lg font-bold">Sản phẩm</h2>{order.items?.map((item) => <div key={item.product_id} className="flex items-center gap-3 border-b py-3 last:border-0"><Package className="size-5 text-stone-400"/><span className="flex-1">{item.product_name} × {item.quantity}</span><b>{money(item.unit_price * item.quantity)}</b></div>)}</section></>}
   </main></div>;

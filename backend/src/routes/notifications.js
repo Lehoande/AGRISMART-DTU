@@ -5,6 +5,7 @@ const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
 
+router.use('/push-devices', require('./pushDevices'));
 router.use(auth());
 
 // GET /api/notifications?unreadOnly=true   (mobile/web polling 15-30s)

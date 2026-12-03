@@ -205,7 +205,7 @@ export function BuyerContractDocument({
               </div>
               
               <p className="font-bold text-stone-800">BAN GIÁM ĐỐC NỀN TẢNG</p>
-              <p className="text-[11px] text-emerald-700 font-medium">Hệ thống Sàn AgriSmart AI</p>
+              <p className="text-[11px] text-emerald-700 font-medium">Hệ thống Sàn AgriSmart</p>
             </div>
 
             {/* Party B Signature */}
@@ -237,7 +237,7 @@ export function BuyerContractDocument({
           </div>
 
           <div className="mt-8 text-center text-[11px] text-stone-500 italic border-t border-stone-100 pt-3">
-            Hợp đồng điện tử dịch vụ mua sắm được chứng thực và bảo vệ quyền lợi người tiêu dùng trên Hệ thống AgriSmart AI.
+            Hợp đồng điện tử dịch vụ mua sắm được chứng thực và bảo vệ quyền lợi người tiêu dùng trên Hệ thống AgriSmart.
           </div>
         </div>
 

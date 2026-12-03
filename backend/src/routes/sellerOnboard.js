@@ -4,6 +4,7 @@ const pool = require('../db');
 const { auth, allowRoles } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
+const { parseSellerBanking } = require('../lib/sellerBanking');
 
 router.post('/', auth(), allowRoles('customer'), asyncHandler(async (req, res) => {
   const farmName = String(req.body.farm_name || '').trim();
@@ -12,6 +13,7 @@ router.post('/', auth(), allowRoles('customer'), asyncHandler(async (req, res) =
   const citizenCardDate = req.body.citizen_card_date ? String(req.body.citizen_card_date).trim() : null;
   const idCardFrontUrl = req.body.id_card_front_url ? String(req.body.id_card_front_url).trim() : null;
   const idCardBackUrl = req.body.id_card_back_url ? String(req.body.id_card_back_url).trim() : null;
+  const banking = parseSellerBanking(req.body);
 
   if (farmName.length < 2 || farmName.length > 180) throw new AppError(400, 'Tên gian hàng cần từ 2 đến 180 ký tự');
   if (farmAddress.length < 5 || farmAddress.length > 500) throw new AppError(400, 'Địa chỉ nông trại cần từ 5 đến 500 ký tự');
@@ -24,8 +26,8 @@ router.post('/', auth(), allowRoles('customer'), asyncHandler(async (req, res) =
     if (!user || user.role !== 'customer') throw new AppError(409, 'Tài khoản này không thể tạo thêm gian hàng');
     await conn.query("UPDATE users SET role = 'seller' WHERE id = ?", [user.id]);
     await conn.query(
-      "INSERT INTO seller_profiles(user_id, farm_name, farm_address, citizen_id, citizen_card_date, id_card_front_url, id_card_back_url, status) VALUES(?,?,?,?,?,?,?,'pending')",
-      [user.id, farmName, farmAddress, citizenId, citizenCardDate || null, idCardFrontUrl, idCardBackUrl]
+      "INSERT INTO seller_profiles(user_id, farm_name, farm_address, citizen_id, citizen_card_date, id_card_front_url, id_card_back_url, bank_account_name, bank_name, bank_account_no, tax_id, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending')",
+      [user.id, farmName, farmAddress, citizenId, citizenCardDate || null, idCardFrontUrl, idCardBackUrl, banking.bankAccountName, banking.bankName, banking.bankAccountNo, banking.taxId]
     );
     const token = jwt.sign({ id: user.id, name: user.name, email: user.email, role: 'seller' }, process.env.JWT_SECRET, { expiresIn: '7d' });
     await conn.commit();

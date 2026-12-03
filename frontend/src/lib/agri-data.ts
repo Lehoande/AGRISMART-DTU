@@ -25,6 +25,7 @@ export type Product = {
   rating: number;
   reviews: number;
   seller: string;
+  sellerId?: number | null;
   sellerRating: number;
   image: string;
   desc: string;

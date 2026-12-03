@@ -30,7 +30,7 @@ export function BuyerAgreementViewPage() {
         <div>
           <h1 className="text-2xl font-bold mb-1">Văn bản Hợp đồng Mua sắm & Thỏa thuận Người tiêu dùng</h1>
           <p className="text-sm text-stone-500">
-            Văn bản điện tử chính thức được xác lập giữa Khách hàng và Sàn Thương mại điện tử AgriSmart AI.
+            Văn bản điện tử chính thức được xác lập giữa Khách hàng và Sàn Thương mại điện tử AgriSmart.
           </p>
         </div>
 

@@ -33,15 +33,17 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { useCart } from "@/lib/cart-store";
+import { QuantityControl } from "@/components/agri/quantity-control";
 import { useNav, type PageId } from "@/lib/nav-store";
 import { formatPrice } from "@/lib/agri-data";
+import { BuyerSellerChatButton } from "@/components/agri/buyer-seller-chat";
 import { getAuthAvatar, getAuthToken, getMyProfile, getNotifications, logoutApi, markAllNotificationsRead, markNotificationRead, type UserNotification } from "@/lib/api-client";
 
 const navItems: { label: string; page: PageId; icon?: typeof Sprout }[] = [
   { label: "Trang chủ", page: "buyer-home", icon: Home },
   { label: "Sản phẩm", page: "buyer-products", icon: Search },
-  { label: "Quét QR", page: "buyer-qr-scan", icon: ShieldCheck },
   { label: "Đơn hàng", page: "buyer-orders", icon: ClipboardList },
+  { label: "Đã lưu", page: "buyer-saved" },
   { label: "Cài đặt", page: "user-settings", icon: Settings },
 ];
 
@@ -163,7 +165,6 @@ export function BuyerHeader() {
             <div className="text-left">
               <span className="text-xl font-extrabold text-[#14532d] tracking-tight block leading-none">
                 Agri<span className="text-amber-500">Smart</span>
-                <span className="text-green-600 text-sm ml-1">AI</span>
               </span>
               <span className="text-[10px] text-stone-500 font-medium tracking-wider uppercase">
                 Nông Sản Minh Bạch
@@ -192,6 +193,7 @@ export function BuyerHeader() {
           {/* Actions */}
           <div className="flex items-center gap-3">
 
+            <BuyerSellerChatButton size="icon" variant="ghost" aria-label="Tin nhắn" className="text-green-800" />
             <div className="relative hidden md:block"><button type="button" aria-label={`Thông báo${unreadCount ? `, ${unreadCount} chưa đọc` : ""}`} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen((open) => !open)} className="relative flex items-center gap-2 rounded-xl p-2 text-stone-700 transition hover:bg-green-50 hover:text-green-600"><div className="flex size-8 items-center justify-center rounded-full bg-green-100 text-green-700"><Bell className="size-4"/></div>{unreadCount > 0 && <span className="absolute -right-1 -top-1 grid min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">{unreadCount > 99 ? "99+" : unreadCount}</span>}</button>{notificationsOpen && <div className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-xl border bg-white shadow-xl"><div className="flex items-center justify-between border-b p-3"><b>Thông báo</b>{unreadCount > 0 && <button className="text-xs font-medium text-green-700" onClick={() => void markAllRead()}>Đọc tất cả</button>}</div><div className="max-h-96 overflow-auto">{notifications.length ? notifications.map((item) => <button key={item.id} onClick={() => void openNotification(item)} className={`block w-full border-b p-3 text-left hover:bg-stone-50 ${item.is_read ? "bg-white" : "bg-green-50"}`}><span className="block text-sm font-semibold">{item.title}</span><span className="mt-1 block text-xs text-stone-600">{item.message}</span><span className="mt-1 block text-[10px] text-stone-400">{new Date(item.created_at).toLocaleString("vi-VN")}</span></button>) : <p className="p-4 text-sm text-stone-500">Chưa có thông báo.</p>}</div></div>}</div>
 
             <div className="relative">
@@ -255,15 +257,12 @@ export function BuyerHeader() {
                   )}
                 </button>
               </SheetTrigger>
-              <SheetContent className="w-full sm:max-w-md p-0 flex flex-col">
+              <SheetContent className="w-full sm:max-w-md p-0 flex flex-col [&>button]:text-green-200 [&>button:hover]:text-white [&>button]:top-5 [&>button]:right-5">
                 <SheetHeader className="p-5 bg-[#14532d] text-white flex-row items-center justify-between space-y-0">
-                  <SheetTitle className="font-bold text-lg flex items-center gap-2">
+                  <SheetTitle className="font-bold text-lg flex items-center gap-2 text-white">
                     <ShoppingCart className="size-5 text-amber-400" />
                     Giỏ hàng ({getTotalItems()})
                   </SheetTitle>
-                  <button onClick={() => setOpen(false)} className="text-green-200 hover:text-white">
-                    <X className="size-5" />
-                  </button>
                 </SheetHeader>
 
                 {items.length === 0 ? (
@@ -312,20 +311,14 @@ export function BuyerHeader() {
                               <span className="text-xs text-green-700 font-bold">
                                 {formatPrice(item.product.price)}
                               </span>
-                              <div className="flex items-center gap-2 mt-1">
-                                <button
-                                  onClick={() => updateQuantity(item.product.id, item.quantity - 1)}
-                                  className="size-5 rounded bg-stone-100 hover:bg-stone-200 text-xs text-stone-600 flex items-center justify-center font-bold"
-                                >
-                                  −
-                                </button>
-                                <span className="text-xs font-semibold">{item.quantity}</span>
-                                <button
-                                  onClick={() => updateQuantity(item.product.id, item.quantity + 1)}
-                                  className="size-5 rounded bg-stone-100 hover:bg-stone-200 text-xs text-stone-600 flex items-center justify-center font-bold"
-                                >
-                                  +
-                                </button>
+                              <div className="flex items-center gap-2 mt-1.5">
+                                <QuantityControl
+                                  size="sm"
+                                  value={item.quantity}
+                                  max={Math.max(1, Math.floor(item.product.stock || 1))}
+                                  productName={item.product.name}
+                                  onChange={(nextQty) => updateQuantity(item.product.id, nextQty)}
+                                />
                               </div>
                             </div>
                             <div className="text-right">
@@ -410,7 +403,7 @@ export function BuyerHeader() {
         <nav className="hidden lg:flex bg-white border-t border-stone-100">
           <div className="max-w-7xl mx-auto px-4 w-full flex items-center justify-between py-2">
             <div className="flex items-center gap-1">
-              {navItems.map((item, i) => (
+              {navItems.filter(item => item.page !== "buyer-saved" || accountRole === "customer").map((item, i) => (
                 <button
                   key={i}
                   onClick={() => navigate(item.page)}
@@ -450,7 +443,7 @@ export function BuyerHeader() {
           >
             <div className="px-4 py-4 space-y-3">
               <nav className="flex flex-col">
-                {navItems.map((item, i) => (
+                {navItems.filter(item => item.page !== "buyer-saved" || accountRole === "customer").map((item, i) => (
                   <button
                     key={i}
                     onClick={() => {

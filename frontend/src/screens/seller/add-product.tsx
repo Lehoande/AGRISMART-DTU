@@ -7,6 +7,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   Image as ImageIcon,
+  Trash2,
+  Upload,
+  Video,
+  RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,9 +28,78 @@ import {
 import { SellerLayout } from "@/components/agri/seller-layout";
 import { useToast } from "@/hooks/use-toast";
 import { useNav } from "@/lib/nav-store";
-import { analyzeProductWithAi, createProduct, getApiCategories, type ApiCategory } from "@/lib/api-client";
+import { analyzeProductWithAi, createProduct, getApiCategories, uploadSellerProductVideo, type ApiCategory } from "@/lib/api-client";
 
 type ProductAnalysis = { engine: string; suggested_category: string; warnings: string[]; disclaimer: string };
+type UploadedPhoto = { id: string; name: string; dataUrl: string };
+type UploadedVideo = { name: string; size: number; dataUrl: string };
+
+const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_VIDEO_TYPES = ["video/mp4", "video/webm", "video/quicktime"];
+const MAX_VIDEO_BYTES = 15 * 1024 * 1024;
+
+function fileToJpegDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      reject(new Error(`"${file.name}" không hợp lệ. Chỉ chấp nhận JPG, PNG hoặc WebP.`));
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      reject(new Error(`Ảnh "${file.name}" vượt quá 5 MB.`));
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          reject(new Error("Trình duyệt không hỗ trợ xử lý ảnh."));
+          return;
+        }
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", 0.85));
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error(`Không đọc được ảnh "${file.name}".`));
+    };
+    img.src = objectUrl;
+  });
+}
+
+function readVideoAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!ALLOWED_VIDEO_TYPES.includes(file.type)) {
+      reject(new Error("Định dạng video không hợp lệ. Chỉ chấp nhận MP4, WebM hoặc MOV."));
+      return;
+    }
+    if (file.size > MAX_VIDEO_BYTES) {
+      reject(new Error("Dung lượng video tối đa là 15 MB."));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("Không đọc được tệp video."));
+    };
+    reader.onerror = () => reject(new Error("Không đọc được tệp video."));
+    reader.readAsDataURL(file);
+  });
+}
 
 export function SellerAddProductPage() {
   const { toast } = useToast();
@@ -35,6 +108,7 @@ export function SellerAddProductPage() {
     name: "",
     category: "",
     image: "",
+    video: "",
     desc: "",
     origin: "",
     region: "",
@@ -47,11 +121,63 @@ export function SellerAddProductPage() {
     storage: "",
   });
   const [categories, setCategories] = useState<ApiCategory[]>([]);
+  const [photos, setPhotos] = useState<UploadedPhoto[]>([]);
+  const [videoFile, setVideoFile] = useState<UploadedVideo | null>(null);
+  const [mediaError, setMediaError] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysis, setAnalysis] = useState<ProductAnalysis | null>(null);
 
   useEffect(() => { getApiCategories().then(setCategories).catch(() => setCategories([])); }, []);
+
+  const handleAddPhotos = async (files: FileList | null) => {
+    if (!files || !files.length) return;
+    setMediaError("");
+    const remaining = 4 - photos.length;
+    if (remaining <= 0) {
+      setMediaError("Mỗi sản phẩm tối đa 4 hình ảnh.");
+      return;
+    }
+    const picked = Array.from(files).slice(0, remaining);
+    if (files.length > remaining) {
+      setMediaError(`Chỉ thêm được tối đa ${remaining} ảnh nữa (giới hạn 4 ảnh/sản phẩm).`);
+    }
+    try {
+      const converted = await Promise.all(
+        picked.map(async (file) => ({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          name: file.name,
+          dataUrl: await fileToJpegDataUrl(file),
+        })),
+      );
+      setPhotos((prev) => [...prev, ...converted].slice(0, 4));
+    } catch (err) {
+      setMediaError(err instanceof Error ? err.message : "Không tải được hình ảnh.");
+    }
+  };
+
+  const handleReplacePhoto = async (photoId: string, file: File | undefined) => {
+    if (!file) return;
+    setMediaError("");
+    try {
+      const dataUrl = await fileToJpegDataUrl(file);
+      setPhotos((prev) => prev.map((item) => (item.id === photoId ? { ...item, name: file.name, dataUrl } : item)));
+    } catch (err) {
+      setMediaError(err instanceof Error ? err.message : "Không thay thế được hình ảnh.");
+    }
+  };
+
+  const handleSelectVideo = async (file: File | undefined) => {
+    if (!file) return;
+    setMediaError("");
+    try {
+      const dataUrl = await readVideoAsDataUrl(file);
+      setVideoFile({ name: file.name, size: file.size, dataUrl });
+      setForm((prev) => ({ ...prev, video: "" }));
+    } catch (err) {
+      setMediaError(err instanceof Error ? err.message : "Không tải được video.");
+    }
+  };
 
   const analyzeProduct = async () => {
     setIsAnalyzing(true);
@@ -76,18 +202,28 @@ export function SellerAddProductPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (photos.length < 2) {
+      setMediaError("Vui lòng tải lên tối thiểu 2 hình ảnh sản phẩm (tối đa 4 ảnh) trước khi đăng.");
+      toast({ title: "Thiếu hình ảnh sản phẩm", description: "Cần tối thiểu 2 hình ảnh để đăng sản phẩm.", variant: "destructive" });
+      return;
+    }
     const categorySlug = form.category === "traicay" ? "trai-cay" : form.category === "raucu" ? "rau-cu" : "nong-san-khac";
     const categoryId = categories.find((category) => category.slug === categorySlug)?.id;
     if (!categoryId) { toast({ title: "Không tải được danh mục", description: "Kiểm tra API danh mục rồi thử lại.", variant: "destructive" }); return; }
     setIsSaving(true);
     try {
-      await createProduct({
+      const created = await createProduct({
         category_id: categoryId, name: form.name.trim(), description: form.desc.trim(),
         price: Number(form.price), unit: form.unit, stock: Number(form.quantity), origin: form.origin.trim(),
-        image_url: form.image.trim(), traceability_code: form.batchId.trim(), certification: form.quality.trim() || null,
+        image_url: form.image.trim(), video_url: videoFile ? null : (form.video.trim() || null),
+        photos: photos.map((p) => p.dataUrl),
+        traceability_code: form.batchId.trim(), certification: form.quality.trim() || null,
         region: form.region.trim(), harvest_date: form.harvestDate, storage_condition: form.storage.trim(),
       });
-      toast({ title: "Đã lưu sản phẩm", description: "Sản phẩm đã được thêm vào danh sách của bạn." });
+      if (videoFile) {
+        await uploadSellerProductVideo(created.id, videoFile.dataUrl);
+      }
+      toast({ title: "Đã lưu sản phẩm", description: "Sản phẩm cùng thư viện ảnh/video đã được lưu." });
       navigate("seller-products");
     } catch (error) {
       toast({ title: "Không thể lưu sản phẩm", description: error instanceof Error ? error.message : "Vui lòng thử lại.", variant: "destructive" });
@@ -158,8 +294,13 @@ export function SellerAddProductPage() {
                   <Input type="number" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} placeholder="145000" className="h-10 mt-1" required />
                 </div>
                 <div>
-                  <Label className="text-xs">Mã lô *</Label>
-                  <Input value={form.batchId} onChange={(e) => setForm({ ...form, batchId: e.target.value })} placeholder="AGR-2026-DL-001" className="h-10 mt-1" required />
+                  <Label className="text-xs">Mã sản phẩm</Label>
+                  <Input
+                    value="Tự động sinh (AGRI-XXXXXX)"
+                    readOnly
+                    disabled
+                    className="h-10 mt-1 bg-stone-100 text-stone-500 font-mono text-xs"
+                  />
                 </div>
                 <div className="sm:col-span-2">
                   <Label className="text-xs">Mô tả sản phẩm</Label>
@@ -176,18 +317,121 @@ export function SellerAddProductPage() {
               </div>
             </Card>
 
-            {/* Hình ảnh + AI */}
+            {/* Hình ảnh + Video + AI */}
             <Card className="p-5">
-              <h2 className="font-bold text-lg mb-2">Hình ảnh sản phẩm</h2>
-              <p className="text-xs text-stone-500 mb-4">Nhập đường dẫn ảnh công khai. Trợ lý hiện rà soát nội dung nhập, chưa nhận diện hình ảnh.</p>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <h2 className="font-bold text-lg">Hình ảnh & Video sản phẩm</h2>
+                <Badge className={photos.length >= 2 ? "bg-green-100 text-green-700 border-green-200" : "bg-amber-100 text-amber-800 border-amber-200"}>
+                  {photos.length}/4 ảnh (tối thiểu 2)
+                </Badge>
+              </div>
+              <p className="text-xs text-stone-500 mb-4">
+                Tải lên từ 2 đến 4 hình ảnh (JPG, PNG, WebP, tối đa 5 MB/ảnh) và tùy chọn tải lên video giới thiệu (MP4, WebM, MOV, tối đa 15 MB).
+              </p>
 
-              <div className="grid grid-cols-3 gap-3 mb-4">
-                <div className="col-span-3">
-                  <Label className="text-xs">URL ảnh</Label>
-                  <Input value={form.image} onChange={(e) => setForm({ ...form, image: e.target.value })} placeholder="https://example.com/product.jpg" className="mt-1" type="url" />
+              {mediaError && (
+                <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-xs font-medium text-red-700">
+                  {mediaError}
+                </p>
+              )}
+
+              <div className="space-y-4 mb-5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {photos.map((photo, index) => (
+                    <div key={photo.id} className="group relative rounded-xl border border-stone-200 bg-stone-50 overflow-hidden">
+                      <div className="aspect-square">
+                        <img src={photo.dataUrl} alt={`Ảnh ${index + 1}`} className="h-full w-full object-cover" />
+                      </div>
+                      <span className="absolute top-1.5 left-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        {index === 0 ? "Ảnh bìa" : `Ảnh ${index + 1}`}
+                      </span>
+                      <div className="flex items-center justify-between gap-1 border-t bg-white px-2 py-1.5">
+                        <label className="cursor-pointer text-[11px] font-medium text-green-700 hover:underline flex items-center gap-1">
+                          <RefreshCw className="size-3" /> Thay
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                            className="hidden"
+                            onChange={(e) => { void handleReplacePhoto(photo.id, e.target.files?.[0]); e.target.value = ""; }}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setPhotos((prev) => prev.filter((item) => item.id !== photo.id))}
+                          className="text-[11px] font-medium text-red-600 hover:underline flex items-center gap-0.5"
+                          aria-label={`Xóa ảnh ${index + 1}`}
+                        >
+                          <Trash2 className="size-3" /> Xóa
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+
+                  {photos.length < 4 && (
+                    <label className="aspect-square cursor-pointer rounded-xl border-2 border-dashed border-stone-300 bg-stone-50 hover:border-green-500 hover:bg-green-50/40 transition flex flex-col items-center justify-center p-3 text-center">
+                      <Upload className="size-6 text-green-700 mb-1.5" />
+                      <span className="text-xs font-semibold text-stone-700">Thêm ảnh</span>
+                      <span className="text-[11px] text-stone-400 mt-0.5">Chọn 1 hoặc nhiều ảnh</span>
+                      <input
+                        type="file"
+                        multiple
+                        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                        className="hidden"
+                        onChange={(e) => { void handleAddPhotos(e.target.files); e.target.value = ""; }}
+                      />
+                    </label>
+                  )}
                 </div>
-                <div className="col-span-3 aspect-video max-h-56 bg-stone-100 rounded-xl overflow-hidden flex items-center justify-center">
-                  {form.image ? <img src={form.image} alt="Xem trước sản phẩm" className="h-full w-full object-contain" onError={(event) => { event.currentTarget.style.display = "none"; }} /> : <ImageIcon className="size-8 text-stone-300" />}
+
+                {photos.length < 2 && (
+                  <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                    Cần thêm ít nhất <b>{2 - photos.length}</b> hình ảnh nữa để có thể đăng sản phẩm.
+                  </p>
+                )}
+
+                <div className="border-t pt-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label className="text-sm font-semibold flex items-center gap-1.5">
+                      <Video className="size-4 text-green-700" /> Video giới thiệu sản phẩm (không bắt buộc)
+                    </Label>
+                    <div className="flex items-center gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50">
+                        <Upload className="size-3.5" />
+                        {videoFile ? "Thay thế video" : "Tải video từ máy"}
+                        <input
+                          type="file"
+                          accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+                          className="hidden"
+                          onChange={(e) => { void handleSelectVideo(e.target.files?.[0]); e.target.value = ""; }}
+                        />
+                      </label>
+                      {videoFile && (
+                        <Button type="button" size="sm" variant="ghost" className="text-red-600 h-8" onClick={() => setVideoFile(null)}>
+                          <Trash2 className="size-3.5 mr-1" /> Xóa video
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {videoFile ? (
+                    <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 space-y-2">
+                      <video src={videoFile.dataUrl} controls playsInline className="w-full max-h-64 rounded-lg bg-black" />
+                      <div className="text-xs text-stone-500">
+                        {videoFile.name} ({(videoFile.size / (1024 * 1024)).toFixed(2)} MB)
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <Input
+                        id="product-video"
+                        value={form.video}
+                        onChange={(e) => setForm({ ...form, video: e.target.value })}
+                        placeholder="Hoặc dán liên kết HTTPS trực tiếp đến tệp MP4"
+                        type="url"
+                        maxLength={2000}
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -214,7 +458,7 @@ export function SellerAddProductPage() {
             </Card>
 
             <div className="flex gap-2">
-              <Button type="submit" disabled={isSaving} size="lg" className="flex-1 h-12 bg-green-600 hover:bg-green-700 shadow-lg shadow-green-600/30">
+              <Button type="submit" disabled={isSaving || photos.length < 2} size="lg" className="flex-1 h-12 bg-green-600 hover:bg-green-700 shadow-lg shadow-green-600/30 disabled:opacity-50">
                 <Plus className="size-5 mr-2" /> {isSaving ? "Đang lưu…" : "Lưu sản phẩm"}
               </Button>
               <Button type="button" variant="outline" size="lg" className="h-12 px-6" onClick={() => navigate("seller-products")}>

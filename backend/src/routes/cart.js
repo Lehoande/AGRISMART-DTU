@@ -22,6 +22,7 @@ router.post('/', asyncHandler(async (req, res) => {
   const quantity = positiveInt(req.body.quantity ?? 1, 'quantity');
   const [[p]] = await pool.query(
     `SELECT p.id, p.stock, p.is_active FROM products p WHERE p.id = ?
+     AND (p.variant_parent_id IS NULL OR EXISTS (SELECT 1 FROM products base WHERE base.id = p.variant_parent_id AND base.is_active = 1))
      AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp WHERE sp.user_id = p.seller_id AND sp.status = 'approved'))`, [productId]);
   if (!p || !p.is_active) throw new AppError(404, 'Product not found');
 
@@ -41,6 +42,7 @@ router.patch('/:productId', asyncHandler(async (req, res) => {
   const quantity = positiveInt(req.body.quantity, 'quantity');
   const [[p]] = await pool.query(
     `SELECT p.stock FROM products p WHERE p.id = ? AND p.is_active = 1
+     AND (p.variant_parent_id IS NULL OR EXISTS (SELECT 1 FROM products base WHERE base.id = p.variant_parent_id AND base.is_active = 1))
      AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp WHERE sp.user_id = p.seller_id AND sp.status = 'approved'))`, [productId]);
   if (!p) throw new AppError(404, 'Product not found');
   if (quantity > p.stock) throw new AppError(400, `Quantity exceeds stock (còn ${p.stock})`);

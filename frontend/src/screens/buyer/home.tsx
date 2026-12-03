@@ -47,7 +47,7 @@ export function BuyerHomePage() {
       if (!active) return;
       const [productResult, categoryResult, statsResult, reviewResult] = results;
       if (productResult.status === "fulfilled") setHomeProducts(productResult.value.map(mapApiProduct));
-      else setLoadError("");
+      else setLoadError(productResult.reason instanceof Error ? productResult.reason.message : "Không tải được sản phẩm.");
       if (categoryResult.status === "fulfilled") setCategories(categoryResult.value);
       if (statsResult.status === "fulfilled") setPublicStats(statsResult.value);
       if (reviewResult.status === "fulfilled") setReviews(reviewResult.value);
@@ -133,8 +133,8 @@ export function BuyerHomePage() {
                   <span className="text-xs uppercase tracking-wider bg-white/20 px-2.5 py-1 rounded-md font-bold">
                     {firstPromo.certLabel}
                   </span>
-                  <h3 className="text-xl font-bold mt-2">{firstPromo.name}</h3>
-                  <p className="text-xs text-amber-100 mt-1">{firstPromo.desc}</p>
+                  <h3 className="text-xl font-bold mt-2 line-clamp-1">{firstPromo.name}</h3>
+                  <p className="text-xs text-amber-100 mt-1 line-clamp-2">{firstPromo.desc}</p>
                 </div>
                 <div className="mt-4 flex items-center justify-between relative z-10">
                   <span className="text-2xl font-black">
@@ -159,8 +159,8 @@ export function BuyerHomePage() {
                   <span className="text-xs uppercase tracking-wider bg-green-500/40 px-2.5 py-1 rounded-md font-bold">
                     {secondPromo.certLabel}
                   </span>
-                  <h3 className="text-xl font-bold mt-2">{secondPromo.name}</h3>
-                  <p className="text-xs text-green-200 mt-1">{secondPromo.desc}</p>
+                  <h3 className="text-xl font-bold mt-2 line-clamp-1">{secondPromo.name}</h3>
+                  <p className="text-xs text-green-200 mt-1 line-clamp-2">{secondPromo.desc}</p>
                 </div>
                 <div className="mt-4 flex items-center justify-between relative z-10">
                   <span className="text-2xl font-black">
@@ -342,3 +342,4 @@ export function BuyerHomePage() {
     </div>
   );
 }
+
