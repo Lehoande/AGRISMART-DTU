@@ -1,4 +1,5 @@
 "use client";
+import { deferEffect } from "@/lib/defer-effect";
 import { useEffect, useState } from "react";
 import { CheckCircle2, KeyRound, Lock, Shield } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -107,13 +108,13 @@ function PhoneVerificationCard() {
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     let active = true;
     setError("");
     void getWebPhoneStatus().then(result => { if (active) { setStatus(result); setPhone(result.phone); } })
       .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "Không tải được trạng thái xác minh."); });
     return () => { active = false; };
-  }, [retry]);
+  }), [retry]);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();

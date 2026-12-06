@@ -1,5 +1,5 @@
 /* npm run migrate - nâng cấp schema của Huy (idempotent, chạy lại nhiều lần được). */
-require('dotenv').config();
+require('dotenv').config({ path: ['.env.local', '.env'] });
 const fs = require('fs');
 const path = require('path');
 const mysql = require('mysql2/promise');
@@ -23,6 +23,12 @@ const mysql = require('mysql2/promise');
   };
 
   try {
+    await addColumn('users', 'public_id', 'CHAR(13) NULL');
+    await conn.query("UPDATE users SET public_id=CONCAT('AG-', HEX(RANDOM_BYTES(5))) WHERE public_id IS NULL");
+    const [publicIdIndex] = await conn.query("SHOW INDEX FROM users WHERE Key_name = 'uq_users_public_id'");
+    if (!publicIdIndex.length) await conn.query('ALTER TABLE users ADD UNIQUE KEY uq_users_public_id (public_id)');
+    await conn.query("ALTER TABLE users MODIFY COLUMN public_id CHAR(13) NOT NULL DEFAULT (CONCAT('AG-', HEX(RANDOM_BYTES(5))))");
+    await addColumn('users', 'role_revision', 'INT UNSIGNED NOT NULL DEFAULT 0');
     await addColumn('users', 'ward', 'VARCHAR(120) NULL');
     await addColumn('reviews', 'review_image', 'MEDIUMBLOB NULL');
     await addColumn('users', 'district', 'VARCHAR(120) NULL');
@@ -62,6 +68,9 @@ const mysql = require('mysql2/promise');
     await addColumn('orders', 'payment_status', "ENUM('unpaid','paid','failed','refunded') NOT NULL DEFAULT 'unpaid'");
     await addColumn('orders', 'payment_ref', 'VARCHAR(60) NULL');
     await addColumn('orders', 'bank_transfer_claimed_at', 'DATETIME NULL');
+    await addColumn('orders', 'cancellation_reason', 'VARCHAR(500) NULL');
+    await addColumn('orders', 'order_source', "ENUM('marketplace','seller_manual') NOT NULL DEFAULT 'marketplace'");
+    await addColumn('orders', 'created_by_seller_id', 'BIGINT UNSIGNED NULL');
     await addColumn('orders', 'shipping_fee', 'DECIMAL(12,2) NOT NULL DEFAULT 0');
     await addColumn('orders', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
     await addColumn('orders', 'discount_code', 'VARCHAR(40) NULL');
@@ -148,6 +157,8 @@ const mysql = require('mysql2/promise');
     await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/016_product_moderation.sql'), 'utf8'));
     await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/017_social_login.sql'), 'utf8'));
     await addColumn('products', 'video_url', 'VARCHAR(2000) NULL');
+    await addColumn('orders', 'shipping_provider', "VARCHAR(24) NOT NULL DEFAULT 'GHN'");
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/018_product_videos.sql'), 'utf8'));
     await conn.query(`CREATE TABLE IF NOT EXISTS seller_food_safety_certificates (
       id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
       seller_id BIGINT UNSIGNED NOT NULL UNIQUE,
@@ -167,6 +178,28 @@ const mysql = require('mysql2/promise');
     await addColumn('seller_profiles', 'bank_name', 'VARCHAR(120) NULL');
     await addColumn('seller_profiles', 'bank_account_no', 'VARCHAR(50) NULL');
     await addColumn('seller_profiles', 'tax_id', 'VARCHAR(30) NULL');
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/019_store_visits.sql'), 'utf8'));
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/020_cancelled_order_refunds.sql'), 'utf8'));
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/021_refund_reconciliation.sql'), 'utf8'));
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/022_bank_receipt_reconciliation.sql'), 'utf8'));
+    await conn.query(fs.readFileSync(path.join(__dirname, '../../database/migrations/023_product_code_sequence.sql'), 'utf8'));
+    await addColumn('orders', 'cancellation_due_at', 'DATETIME NULL');
+    await addColumn('seller_shipments', 'ghn_cod_expected', 'INT UNSIGNED NULL');
+    await addColumn('seller_shipments', 'ghn_cod_received', 'INT UNSIGNED NULL');
+    await addColumn('seller_shipments', 'ghn_cod_confirmed_at', 'DATETIME NULL');
+    await addColumn('seller_shipments', 'ghn_cod_confirmed_by', 'BIGINT UNSIGNED NULL');
+    await addColumn('late_payment_refunds', 'verified_transaction_id', 'VARCHAR(120) NULL');
+    await addColumn('cancelled_order_refunds', 'verified_transaction_id', 'VARCHAR(120) NULL');
+    await addColumn('order_item_refunds', 'verified_transaction_id', 'VARCHAR(120) NULL');
+    await conn.query(`UPDATE seller_shipments ss JOIN orders o ON o.id=ss.order_id
+      SET ss.ghn_cod_expected=o.total
+      WHERE ss.ghn_cod_expected IS NULL AND ss.ghn_client_code IS NOT NULL
+        AND o.payment_method='cod' AND o.payment_status='unpaid' AND o.total BETWEEN 0 AND 50000000
+        AND o.total=FLOOR(o.total)
+        AND NOT EXISTS (SELECT 1 FROM order_items oi JOIN products p ON p.id=oi.product_id
+          WHERE oi.order_id=o.id AND NOT (p.seller_id <=> ss.seller_id))`);
+    await addColumn('buyer_seller_conversations', 'buyer_read_message_id', 'BIGINT UNSIGNED NOT NULL DEFAULT 0');
+    await addColumn('buyer_seller_conversations', 'seller_read_message_id', 'BIGINT UNSIGNED NOT NULL DEFAULT 0');
     console.log('Migrate xong.');
   } finally {
     await conn.end();

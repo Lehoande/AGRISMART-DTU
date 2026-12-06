@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const pool = require('../db');
-const { auth, allowRoles } = require('../middleware');
+const { auth, allowRoles, BUYER_ROLES } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
@@ -8,7 +8,7 @@ const { positiveInt } = require('../lib/validate');
 router.use(auth());
 const STAFF = ['staff', 'manager', 'admin'];
 
-router.post('/', allowRoles('customer', 'seller'), asyncHandler(async (req, res) => {
+router.post('/', allowRoles(...BUYER_ROLES), asyncHandler(async (req, res) => {
   const orderId = positiveInt(req.body.order_id, 'order_id');
   const productId = req.body.product_id ? positiveInt(req.body.product_id, 'product_id') : null;
   const issueType = String(req.body.issue_type || '').trim().slice(0, 80);
@@ -17,7 +17,7 @@ router.post('/', allowRoles('customer', 'seller'), asyncHandler(async (req, res)
   const [[order]] = await pool.query('SELECT id, status FROM orders WHERE id = ? AND user_id = ?', [orderId, req.user.id]);
   if (!order || order.status === 'cancelled') throw new AppError(404, 'Không tìm thấy đơn hợp lệ');
   if (issueType === 'Yêu cầu đổi trả / hoàn tiền') {
-    if (req.user.role !== 'customer' || order.status !== 'completed' || !productId) {
+    if (!BUYER_ROLES.includes(req.user.role) || order.status !== 'completed' || !productId) {
       throw new AppError(400, 'Chỉ gửi yêu cầu đổi trả cho mặt hàng trong đơn đã hoàn thành.');
     }
   }
@@ -61,7 +61,7 @@ router.get('/', asyncHandler(async (req, res) => {
   res.json(rows.map(row => ({ ...row, seller_responses: responses.filter(response => response.complaint_id === row.id) })));
 }));
 
-router.patch('/:id/return-shipment', allowRoles('customer'), asyncHandler(async (req, res) => {
+router.patch('/:id/return-shipment', allowRoles(...BUYER_ROLES), asyncHandler(async (req, res) => {
   const id = positiveInt(req.params.id, 'id');
   const carrier = typeof req.body.carrier === 'string' ? req.body.carrier.trim() : '';
   const tracking = typeof req.body.tracking === 'string' ? req.body.tracking.trim() : '';

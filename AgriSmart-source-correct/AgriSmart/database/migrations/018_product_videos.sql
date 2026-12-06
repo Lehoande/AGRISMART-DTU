@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS product_videos (
+  product_id BIGINT UNSIGNED PRIMARY KEY,
+  mp4 MEDIUMBLOB NOT NULL,
+  FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+);

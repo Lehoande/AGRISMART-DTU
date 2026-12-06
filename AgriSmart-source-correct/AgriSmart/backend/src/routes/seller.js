@@ -1,8 +1,9 @@
 const { randomUUID } = require('node:crypto');
 const QRCode = require('qrcode');
 const router = require('express').Router();
+const { raw } = require('express');
 const pool = require('../db');
-const { auth, allowRoles } = require('../middleware');
+const { auth, allowRoles, requireApprovedSeller } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
@@ -14,6 +15,11 @@ const { parseCertificateDataUrl } = require('../lib/certificateFile');
 const { saveProductVideo, removeProductVideoFiles } = require('../lib/videoFile');
 
 router.use(auth(), allowRoles('seller'));
+router.use((req, res, next) => {
+  const profileSetup = req.path === '/profile' || req.path.startsWith('/food-safety-certificate');
+  if (profileSetup || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  return requireApprovedSeller(req, res, next);
+});
 router.use(require('./sellerGhn'));
 
 router.get('/products', asyncHandler(async (req, res) => {
@@ -94,14 +100,19 @@ router.get('/orders', asyncHandler(async (req, res) => {
   const sellerId = req.user.id;
   const [orders] = await pool.query(
     `SELECT o.id, o.status, o.payment_method, o.payment_status, o.created_at, o.order_source, o.created_by_seller_id, o.shipping_fee, o.total,
+       NOT EXISTS (
+         SELECT 1 FROM order_items other_item JOIN products other_product ON other_product.id = other_item.product_id
+         WHERE other_item.order_id = o.id AND NOT (other_product.seller_id <=> ?)
+       ) AS can_update_order_status,
        o.shipping_name, o.shipping_phone, o.shipping_address, o.shipping_ward, o.shipping_district, o.shipping_province, ss.ghn_client_code, ss.ghn_fee, ss.ghn_pickup_label, ss.packed_at, ss.carrier, ss.tracking_number, ss.carrier_status, ss.carrier_history,
+       ss.ghn_cod_expected, ss.ghn_cod_received, ss.ghn_cod_confirmed_at,
        DATE_FORMAT(ss.estimated_delivery_at, '%Y-%m-%dT%H:%i:%sZ') AS estimated_delivery_at,
        DATE_FORMAT(ss.carrier_synced_at, '%Y-%m-%dT%H:%i:%sZ') AS carrier_synced_at
      FROM orders o LEFT JOIN seller_shipments ss ON ss.order_id = o.id AND ss.seller_id = ?
      WHERE EXISTS (
        SELECT 1 FROM order_items oi JOIN products p ON p.id = oi.product_id
        WHERE oi.order_id = o.id AND p.seller_id = ?
-     ) ORDER BY o.created_at DESC, o.id DESC LIMIT 100`, [sellerId, sellerId],
+     ) ORDER BY o.created_at DESC, o.id DESC LIMIT 100`, [sellerId, sellerId, sellerId],
   );
   if (!orders.length) return res.json([]);
   const [items] = await pool.query(
@@ -120,7 +131,9 @@ router.get('/orders', asyncHandler(async (req, res) => {
   const ghnCanCreate = !!shippingConfig(sellerId);
   return res.json(orders.map(order => {
     const ownItems = itemsByOrder.get(order.id) || [];
-    return { ...serializeTracking(order), ghn_connected: ghnConnected, ghn_can_create: ghnCanCreate, items: ownItems, seller_subtotal: ownItems.reduce((total, item) => total + Number(item.unit_price) * item.quantity, 0) };
+    const sellerSubtotal = ownItems.reduce((total, item) => total + Number(item.unit_price) * item.quantity, 0);
+    const { total, shipping_fee, ...sellerOrder } = order;
+    return { ...serializeTracking(sellerOrder), ghn_connected: ghnConnected, ghn_can_create: ghnCanCreate, items: ownItems, seller_subtotal: sellerSubtotal };
   }));
 }));
 
@@ -236,6 +249,36 @@ router.put('/products/:id/photos', asyncHandler(async (req, res) => {
   }
 }));
 
+const readProductVideo = raw({ type: 'video/mp4', limit: '10mb' });
+router.put('/products/:id/video', (req, res, next) => {
+  if (!req.is('video/mp4')) return next('route');
+  readProductVideo(req, res, error => next(error?.type === 'entity.too.large'
+    ? new AppError(413, 'Video tối đa 10 MB.') : error));
+}, asyncHandler(async (req, res) => {
+  const id = positiveInt(req.params.id, 'product_id');
+  const video = req.body;
+  if (!Buffer.isBuffer(video) || video.length < 16 || video.toString('ascii', 4, 8) !== 'ftyp'
+    || /^(qt  |heic|heix|mif1|avif)$/.test(video.toString('ascii', 8, 12))) {
+    throw new AppError(400, 'Chọn tệp video MP4 hợp lệ, tối đa 10 MB.');
+  }
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[product]] = await conn.query('SELECT id FROM products WHERE id = ? AND seller_id = ? FOR UPDATE', [id, req.user.id]);
+    if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm.');
+    await conn.query('INSERT INTO product_videos (product_id, mp4) VALUES (?, ?) ON DUPLICATE KEY UPDATE mp4 = VALUES(mp4)', [id, video]);
+    const url = `/products/${id}/video`;
+    await conn.query('UPDATE products SET video_url = ? WHERE id = ?', [url, id]);
+    await conn.commit();
+    res.json({ video_url: url });
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    conn.release();
+  }
+}));
+
 router.put('/products/:id/video', asyncHandler(async (req, res) => {
   const productId = positiveInt(req.params.id, 'product_id');
   const [[product]] = await pool.query('SELECT id FROM products WHERE id = ? AND seller_id = ?', [productId, req.user.id]);
@@ -273,13 +316,20 @@ router.patch('/orders/:id/fulfillment', asyncHandler(async (req, res) => {
   try {
     await conn.beginTransaction();
     const [[order]] = await conn.query(
-      `SELECT o.status FROM orders o WHERE o.id = ? AND EXISTS (
+      `SELECT o.status, o.payment_method, o.payment_status FROM orders o WHERE o.id = ? AND EXISTS (
          SELECT 1 FROM order_items oi JOIN products p ON p.id = oi.product_id
          WHERE oi.order_id = o.id AND p.seller_id = ?
        ) FOR UPDATE`, [id, req.user.id],
     );
     if (!order) throw new AppError(404, 'Không tìm thấy đơn của gian hàng.');
     if (!['confirmed', 'shipping'].includes(order.status)) throw new AppError(409, 'Đơn cần được xác nhận và chưa hoàn thành.');
+    if (tracking && order.payment_method === 'cod' && order.payment_status === 'unpaid') {
+      const [[automated]] = await conn.query(
+        'SELECT seller_id FROM seller_shipments WHERE order_id=? AND seller_id<>? AND ghn_client_code IS NOT NULL LIMIT 1',
+        [id, req.user.id],
+      );
+      if (automated) throw new AppError(409, 'Đơn COD đã chia tiền thu hộ qua GHN. Hãy tạo kiện này qua GHN.');
+    }
     const [[linked]] = await conn.query(
       'SELECT ghn_client_code FROM seller_shipments WHERE order_id = ? AND seller_id = ? FOR UPDATE', [id, req.user.id],
     );

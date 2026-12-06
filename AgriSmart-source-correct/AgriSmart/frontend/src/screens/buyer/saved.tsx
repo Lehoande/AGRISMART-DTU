@@ -1,5 +1,6 @@
 "use client";
 
+import { deferEffect } from "@/lib/defer-effect";
 import { useEffect, useState } from "react";
 import { BuyerHeader } from "@/components/agri/buyer-header";
 import { Button } from "@/components/ui/button";
@@ -17,14 +18,14 @@ export function BuyerSavedPage() {
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     let active = true;
     setError("");
     void Promise.all([getBuyerSaved(), getApiProducts()]).then(([data, products]) => {
       if (active) { setSaved(data); setCatalog(products); }
     }).catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "Chưa tải được mục Đã lưu."); });
     return () => { active = false; };
-  }, [reload]);
+  }), [reload]);
 
   async function remove(kind: "products" | "shops", id: number) {
     setBusy(true); setError("");

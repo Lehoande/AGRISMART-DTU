@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Minus, Plus } from "lucide-react";
 
 type QuantityControlProps = {
@@ -26,10 +26,11 @@ export function QuantityControl({
   const safeMax = Number.isFinite(max) && max > 0 ? Math.floor(max) : 1;
   const safeValue = Math.min(safeMax, Math.max(1, Math.floor(value || 1)));
   const [draft, setDraft] = useState(String(safeValue));
-
-  useEffect(() => {
+  const [previousValue, setPreviousValue] = useState(safeValue);
+  if (previousValue !== safeValue) {
+    setPreviousValue(safeValue);
     setDraft(String(safeValue));
-  }, [safeValue]);
+  }
 
   const commitQuantity = (next: number) => {
     const clamped = Math.min(safeMax, Math.max(1, Math.floor(next)));

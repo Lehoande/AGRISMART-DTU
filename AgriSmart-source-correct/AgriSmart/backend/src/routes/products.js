@@ -1,7 +1,6 @@
-const fs = require('node:fs');
 const router = require('express').Router();
 const pool = require('../db');
-const { auth, allowRoles } = require('../middleware');
+const { auth, allowRoles, requireApprovedSeller } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
@@ -24,8 +23,12 @@ function validateVideoUrl(value) {
 }
 
 router.get('/', asyncHandler(async (req, res) => {
-  const where = ['p.is_active = 1', '(p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp WHERE sp.user_id = p.seller_id AND sp.status = \'approved\'))'];
+  const where = ['p.is_active = 1', "(p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id = p.seller_id AND sp.status = 'approved'))"];
   const params = [];
+  if (req.query.sellerId !== undefined) {
+    where.push('p.seller_id = ?');
+    params.push(positiveInt(req.query.sellerId, 'seller_id'));
+  }
   if (req.query.includeVariants === '1') {
     where.push('(p.variant_parent_id IS NULL OR EXISTS (SELECT 1 FROM products base WHERE base.id = p.variant_parent_id AND base.is_active = 1))');
   } else {
@@ -69,7 +72,7 @@ router.get('/:id/photos/:position', asyncHandler(async (req, res) => {
     `SELECT ph.jpeg FROM product_photos ph JOIN products p ON p.id = ph.product_id
      WHERE ph.product_id = ? AND ph.position = ? AND p.is_active = 1
        AND (p.seller_id IS NULL OR EXISTS (
-         SELECT 1 FROM seller_profiles sp WHERE sp.user_id = p.seller_id AND sp.status = 'approved'
+         SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id = p.seller_id AND sp.status = 'approved'
        ))`, [productId, position],
   );
   if (!photo) throw new AppError(404, 'Không tìm thấy ảnh sản phẩm.');
@@ -79,41 +82,34 @@ router.get('/:id/photos/:position', asyncHandler(async (req, res) => {
 router.get('/:id/video', asyncHandler(async (req, res) => {
   const productId = positiveInt(req.params.id, 'id');
   const [[product]] = await pool.query(
-    `SELECT p.id FROM products p
-     WHERE p.id = ? AND p.is_active = 1
-       AND (p.seller_id IS NULL OR EXISTS (
-         SELECT 1 FROM seller_profiles sp WHERE sp.user_id = p.seller_id AND sp.status = 'approved'
-       ))`,
+    `SELECT p.video_url FROM products p WHERE p.id = ? AND p.is_active = 1
+     AND (p.variant_parent_id IS NULL OR EXISTS (SELECT 1 FROM products base WHERE base.id = p.variant_parent_id AND base.is_active = 1))
+     AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id = p.seller_id AND sp.status = 'approved'))`,
     [productId],
   );
-  if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm.');
-  const video = await findProductVideoFile(productId);
-  if (!video) throw new AppError(404, 'Không tìm thấy video sản phẩm.');
-
-  const range = req.headers.range;
-  res.set('X-Content-Type-Options', 'nosniff');
-  res.set('Accept-Ranges', 'bytes');
-  if (range) {
-    const match = /^bytes=(\d+)-(\d*)$/.exec(range);
-    if (!match) return res.status(416).end();
-    const start = Number(match[1]);
-    const end = match[2] ? Math.min(Number(match[2]), video.size - 1) : video.size - 1;
-    if (start >= video.size || start > end) {
-      return res.status(416).set('Content-Range', `bytes */${video.size}`).end();
-    }
-    res.status(206).set({
-      'Content-Range': `bytes ${start}-${end}/${video.size}`,
-      'Content-Length': String(end - start + 1),
-      'Content-Type': video.mimeType,
-    });
-    fs.createReadStream(video.filePath, { start, end }).pipe(res);
-  } else {
-    res.set({
-      'Content-Length': String(video.size),
-      'Content-Type': video.mimeType,
-    });
-    fs.createReadStream(video.filePath).pipe(res);
+  if (product?.video_url === `/api/products/${productId}/video`) {
+    const file = await findProductVideoFile(productId);
+    if (!file) throw new AppError(404, 'Không tìm thấy video sản phẩm.');
+    return res.type(file.mimeType).set('X-Content-Type-Options', 'nosniff').sendFile(file.filePath);
   }
+  if (product?.video_url !== `/products/${productId}/video`) throw new AppError(404, 'Không tìm thấy video sản phẩm.');
+  const [[video]] = await pool.query(
+    `SELECT v.mp4 FROM product_videos v JOIN products p ON p.id = v.product_id
+     WHERE p.id = ? AND p.is_active = 1 AND p.video_url = ?
+       AND (p.variant_parent_id IS NULL OR EXISTS (SELECT 1 FROM products base WHERE base.id = p.variant_parent_id AND base.is_active = 1))
+       AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id = p.seller_id AND sp.status = 'approved'))`,
+    [productId, `/products/${productId}/video`],
+  );
+  if (!video) throw new AppError(404, 'Không tìm thấy video sản phẩm.');
+  const size = video.mp4.length;
+  const range = req.range(size);
+  res.type('video/mp4').set({ 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+  if (range === -1) return res.status(416).set('Content-Range', `bytes */${size}`).end();
+  if (Array.isArray(range) && range.type === 'bytes' && range.length === 1) {
+    const [{ start, end }] = range;
+    return res.status(206).set('Content-Range', `bytes ${start}-${end}/${size}`).send(video.mp4.subarray(start, end + 1));
+  }
+  res.send(video.mp4);
 }));
 
 router.get('/:id', asyncHandler(async (req, res) => {
@@ -129,7 +125,7 @@ router.get('/:id', asyncHandler(async (req, res) => {
      LEFT JOIN reviews r ON r.product_id = p.id OR r.product_id IN (SELECT v.id FROM products v WHERE v.variant_parent_id = p.id)
      WHERE p.id = ? AND p.is_active = 1
        AND (p.variant_parent_id IS NULL OR EXISTS (SELECT 1 FROM products base WHERE base.id = p.variant_parent_id AND base.is_active = 1))
-       AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp WHERE sp.user_id = p.seller_id AND sp.status = 'approved'))
+       AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id = p.seller_id AND sp.status = 'approved'))
      GROUP BY p.id`, [id]);
   if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm');
   const [variants] = await pool.query(
@@ -147,7 +143,7 @@ async function generateNextProductCode(conn) {
   return `AGRI-${String(nextNum).padStart(6, '0')}`;
 }
 
-router.post('/', auth(), allowRoles('seller', 'admin', 'manager'), asyncHandler(async (req, res) => {
+router.post('/', auth(), allowRoles('seller', 'admin', 'manager'), requireApprovedSeller, asyncHandler(async (req, res) => {
   const p = req.body;
   if (req.user.role === 'seller') {
     const [[seller]] = await pool.query('SELECT status FROM seller_profiles WHERE user_id = ?', [req.user.id]);
@@ -168,7 +164,12 @@ router.post('/', auth(), allowRoles('seller', 'admin', 'manager'), asyncHandler(
       throw new AppError(400, 'Sản phẩm cần từ 2 đến 4 hình ảnh hợp lệ.');
     }
     photoBuffers = p.photos.map(image => {
-      const parsed = parseOptionalJpeg(image);
+      const jpegPrefix = 'data:image/jpeg;base64,';
+      // Support product forms that were open before the upload format changed.
+      const payload = typeof image === 'string' && image.startsWith(jpegPrefix)
+        ? { mimeType: 'image/jpeg', data: image.slice(jpegPrefix.length) }
+        : image;
+      const parsed = parseOptionalJpeg(payload);
       if (!parsed) throw new AppError(400, 'Hình ảnh sản phẩm không hợp lệ.');
       return Buffer.from(parsed.data, 'base64');
     });
@@ -215,7 +216,7 @@ router.post('/', auth(), allowRoles('seller', 'admin', 'manager'), asyncHandler(
   }
 }));
 
-router.patch('/:id', auth(), allowRoles('seller', 'admin', 'manager'), asyncHandler(async (req, res) => {
+router.patch('/:id', auth(), allowRoles('seller', 'admin', 'manager'), requireApprovedSeller, asyncHandler(async (req, res) => {
   const id = positiveInt(req.params.id, 'id');
   const p = req.body;
   if (req.user.role === 'seller') {
@@ -223,7 +224,7 @@ router.patch('/:id', auth(), allowRoles('seller', 'admin', 'manager'), asyncHand
     if (!owned) throw new AppError(404, 'Không tìm thấy sản phẩm');
   }
   const allowed = ['category_id', 'name', 'slug', 'description', 'price', 'unit', 'stock', 'origin', 'image_url', 'certification', 'region', 'harvest_date', 'storage_condition', 'video_url'];
-  if (req.user.role !== 'seller') allowed.push('is_active');
+  if (p.is_active !== undefined) throw new AppError(403, 'Dùng chức năng kiểm duyệt để đổi trạng thái hiển thị.');
   if (p.video_url !== undefined) p.video_url = validateVideoUrl(p.video_url);
   const keys = allowed.filter((key) => p[key] !== undefined);
   if (!keys.length) throw new AppError(400, 'Không có trường cần cập nhật');
@@ -233,7 +234,7 @@ router.patch('/:id', auth(), allowRoles('seller', 'admin', 'manager'), asyncHand
   res.json({ message: 'Đã cập nhật sản phẩm' });
 }));
 
-router.delete('/:id', auth(), allowRoles('seller', 'admin'), asyncHandler(async (req, res) => {
+router.delete('/:id', auth(), allowRoles('seller', 'admin'), requireApprovedSeller, asyncHandler(async (req, res) => {
   const id = positiveInt(req.params.id, 'id');
   const params = req.user.role === 'seller' ? [id, req.user.id] : [id];
   const [result] = await pool.query(`UPDATE products SET is_active = 0 WHERE id = ?${req.user.role === 'seller' ? ' AND seller_id = ?' : ''}`, params);

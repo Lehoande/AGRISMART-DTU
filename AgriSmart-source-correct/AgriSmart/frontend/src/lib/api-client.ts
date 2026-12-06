@@ -1,6 +1,8 @@
-const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api"
-).replace(/\/$/, "");
+const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
+const API_BASE_URL =
+  configuredApiUrl && !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(configuredApiUrl)
+    ? configuredApiUrl
+    : "/backend/api";
 
 export type ApiCategory = {
   id: number;
@@ -102,6 +104,7 @@ export function deleteCategory(id: number) {
 }
 
 export function getApiProducts(params: {
+  sellerId?: number;
   search?: string;
   category?: string;
   minPrice?: number;
@@ -114,6 +117,10 @@ export function getApiProducts(params: {
   }
   const suffix = query.size ? `?${query.toString()}` : "";
   return request<ApiProduct[]>(`/products${suffix}`);
+}
+
+export function getPublicStore(id: number) {
+  return request<{ id: number; name: string; food_safety_verified: number | null }>(`/public/stores/${id}`);
 }
 
 
@@ -231,7 +238,7 @@ export function logoutApi() {
   clearAuthToken();
 }
 
-export type UserProfile = { id: number; name: string; email: string; phone: string | null; address: string | null; ward: string | null; district: string | null; province: string | null; role: string; avatar_url: string | null; created_at?: string };
+export type UserProfile = { id: number; public_id: string; name: string; email: string; phone: string | null; address: string | null; ward: string | null; district: string | null; province: string | null; role: string; avatar_url: string | null; created_at?: string };
 
 function cacheAvatar(avatarUrl: string | null) {
   if (typeof window === "undefined") return;
@@ -312,6 +319,7 @@ export function productPhotoEndpoint(id: number, position = 1) {
 
 export function resolveProductVideoUrl(videoUrl?: string | null) {
   if (!videoUrl) return null;
+  if (/^\/products\/\d+\/video$/.test(videoUrl)) return API_BASE_URL + videoUrl;
   if (videoUrl.startsWith("/api/")) {
     return `${API_BASE_URL.replace(/\/api$/, "")}${videoUrl}`;
   }
@@ -364,8 +372,55 @@ export function updateOrderStatus(orderId: string | number, status: string) {
   return apiRequest<{ id: number; from: string; to: string }>(`/orders/${encodeURIComponent(String(orderId))}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
 }
 
-export function cancelOrder(orderId: string | number) {
-  return apiRequest<{ id: number; to: string }>(`/orders/${encodeURIComponent(String(orderId))}/cancel`, { method: 'PATCH', body: JSON.stringify({}) });
+export function cancelOrder(orderId: string | number, reason: string) {
+  return apiRequest<{ id: number; to: string; payment_status: string }>(`/orders/${encodeURIComponent(String(orderId))}/cancel`, { method: 'PATCH', body: JSON.stringify({ reason }) });
+}
+
+export type CancelledOrderRefund = {
+  id: number; total: number; payment_method: string; payment_status: "paid" | "refunded";
+  cancellation_reason?: string | null; transfer_reference?: string | null;
+  cancellation_due_at?: string | null;
+};
+
+export type LatePaymentRefund = { id: number; order_id: number; amount: number; incoming_reference: string; refund_reference?: string | null; exception_status: string; due_at: string };
+
+export type CodParcel = {
+  seller_id: number; seller_name: string; tracking_number: string; carrier_status: string;
+  ghn_cod_expected: number | null; ghn_cod_confirmed_at: string | null;
+};
+
+export function getCodParcels(orderId: number) {
+  return apiRequest<CodParcel[]>(`/orders/${orderId}/cod-reconciliation`);
+}
+
+export function confirmCodParcel(orderId: number, sellerId: number, amount: number) {
+  return apiRequest<{ ok: boolean }>(`/orders/${orderId}/cod-reconciliation/${sellerId}`, {
+    method: "POST", body: JSON.stringify({ amount }),
+  });
+}
+
+export function getLatePaymentRefunds() {
+  return apiRequest<LatePaymentRefund[]>("/admin/refunds/late-payments");
+}
+
+export function recordLatePaymentRefund(id: number, reference: string) {
+  return apiRequest<{ ok: true }>(`/admin/refunds/late-payments/${id}`, {
+    method: "POST", body: JSON.stringify({ reference }),
+  });
+}
+
+export function linkManualBankPayment(id: number) {
+  return apiRequest<{ ok: true }>(`/admin/refunds/late-payments/${id}/link-payment`, { method: "POST" });
+}
+
+export function getCancelledOrderRefunds() {
+  return apiRequest<CancelledOrderRefund[]>("/admin/refunds/cancelled-orders");
+}
+
+export function recordCancelledOrderRefund(id: number, reference: string) {
+  return apiRequest<{ payment_status: "refunded" }>(`/admin/refunds/cancelled-orders/${id}`, {
+    method: "POST", body: JSON.stringify({ reference }),
+  });
 }
 
 export function startPayment(orderId: number, provider: 'vnpay' | 'momo') {
@@ -386,7 +441,7 @@ export function getMyProducts() {
   return apiRequest<ApiProduct[]>('/seller/products');
 }
 
-export function createProduct(payload: Record<string, unknown>) {
+export function createProduct(payload: Record<string, unknown> & { photos?: { mimeType: "image/jpeg"; data: string }[] }) {
   return apiRequest<{ id: number }>('/products', { method: 'POST', body: JSON.stringify(payload) });
 }
 
@@ -438,10 +493,10 @@ export function getSellerReviews() {
 export function getAdminSummary() {
   return apiRequest<{ revenue: number; orders: number; products: number; inventory_units: number; customers: number; topProducts: Array<{ product_name: string; sold: number }> }>('/admin/stats');
 }
-export type AdminUser = { id: number; name: string; email: string; phone: string | null; role: string; created_at: string };
+export type AdminUser = { id: number; public_id: string; name: string; email: string; phone: string | null; role: string; created_at: string };
 export type AdminProduct = { id: number; name: string; price: number; stock: number; unit: string; is_active: boolean; category_name: string | null; seller_name: string | null; created_at: string };
 export type AdminReview = { id: number; rating: number; comment: string | null; created_at: string; customer_name: string; product_name: string };
-export function getAdminUsers() { return apiRequest<AdminUser[]>("/admin/users"); }
+export function getAdminUsers(publicId = "") { return apiRequest<AdminUser[]>(publicId.trim() ? `/admin/users?public_id=${encodeURIComponent(publicId.trim())}` : "/admin/users"); }
 export function setAdminUserRole(id: number, role: string) { return apiRequest<{ id: number; role: string }>(`/admin/users/${id}/role`, { method: "PATCH", body: JSON.stringify({ role }) }); }
 export function getAdminProducts() { return apiRequest<AdminProduct[]>("/admin/products"); }
 export function setAdminProductVisibility(id: number, is_active: boolean, reason: string) { return apiRequest<{ id: number; is_active: boolean }>(`/admin/products/${id}/visibility`, { method: "PATCH", body: JSON.stringify({ is_active, reason }) }); }
@@ -650,6 +705,7 @@ export function recordStoreVisit(sellerId: number, productId?: number) {
 }
 
 export type SellerWebOrder = {
+  can_update_order_status?: boolean;
   id: number; status: string; created_at: string; payment_method: string; payment_status: string; seller_subtotal: number;
   order_source?: string; created_by_seller_id?: number | null; shipping_fee?: number; total?: number;
   shipping_name: string; shipping_phone?: string; shipping_address: string; packed_at?: string; carrier?: string; tracking_number?: string;

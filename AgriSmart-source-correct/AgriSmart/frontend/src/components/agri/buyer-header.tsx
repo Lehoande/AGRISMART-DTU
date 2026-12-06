@@ -52,7 +52,8 @@ export function BuyerHeader() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState("");
-  const [accountRole, setAccountRole] = useState<string | null>(null);
+  const [account, setAccount] = useState<{ publicId: string; name: string; role: string } | null>(null);
+  const accountRole = account?.role;
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [searchValue, setSearchValue] = useState("");
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -63,7 +64,11 @@ export function BuyerHeader() {
   const navigate = useNav((s) => s.navigate);
   const selectedSearchQuery = useNav((s) => s.selectedSearchQuery);
 
-  useEffect(() => { setSearchValue(selectedSearchQuery); }, [selectedSearchQuery]);
+  const [previousSearchQuery, setPreviousSearchQuery] = useState(selectedSearchQuery);
+  if (previousSearchQuery !== selectedSearchQuery) {
+    setPreviousSearchQuery(selectedSearchQuery);
+    setSearchValue(selectedSearchQuery);
+  }
 
   const submitSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -79,9 +84,25 @@ export function BuyerHeader() {
 
   useEffect(() => {
     let active = true;
-    if (!getAuthToken()) return;
-    getMyProfile().then((profile) => { if (active) setAccountRole(profile.role); }).catch(() => { if (active) setAccountRole(null); });
-    return () => { active = false; };
+    let revision = 0;
+    const load = () => {
+      const current = ++revision;
+      const token = getAuthToken();
+      if (!token) { setAccount(null); return; }
+      const isCurrent = () => active && current === revision && getAuthToken() === token;
+      void getMyProfile().then(({ public_id, name, role }) => {
+        if (isCurrent()) setAccount({ publicId: public_id, name, role });
+      }).catch(() => { if (isCurrent()) setAccount(null); });
+    };
+    const onAuth = () => { setAccount(null); load(); };
+    load();
+    window.addEventListener("agrismart-auth-updated", onAuth);
+    window.addEventListener("agrismart-profile-updated", load);
+    return () => {
+      active = false;
+      window.removeEventListener("agrismart-auth-updated", onAuth);
+      window.removeEventListener("agrismart-profile-updated", load);
+    };
   }, []);
 
   useEffect(() => {
@@ -153,7 +174,7 @@ export function BuyerHeader() {
 
       {/* HEADER MAIN */}
       <header className="sticky top-0 z-40 bg-white shadow-sm border-b border-stone-200 transition-all">
-        <div className="max-w-7xl mx-auto px-4 py-3.5 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-3.5 flex items-center justify-between gap-1 sm:gap-4">
           {/* Logo */}
           <button
             onClick={() => navigate(getAuthToken() ? "buyer-home" : "landing")}
@@ -163,10 +184,10 @@ export function BuyerHeader() {
               <Sprout className="size-6" />
             </div>
             <div className="text-left">
-              <span className="text-xl font-extrabold text-[#14532d] tracking-tight block leading-none">
+              <span className="text-base sm:text-xl font-extrabold text-[#14532d] tracking-tight block leading-none">
                 Agri<span className="text-amber-500">Smart</span>
               </span>
-              <span className="text-[10px] text-stone-500 font-medium tracking-wider uppercase">
+              <span className="hidden sm:block text-[10px] text-stone-500 font-medium tracking-wider uppercase">
                 Nông Sản Minh Bạch
               </span>
             </div>
@@ -191,7 +212,7 @@ export function BuyerHeader() {
           </form>
 
           {/* Actions */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1 sm:gap-3">
 
             <BuyerSellerChatButton size="icon" variant="ghost" aria-label="Tin nhắn" className="text-green-800" />
             <div className="relative hidden md:block"><button type="button" aria-label={`Thông báo${unreadCount ? `, ${unreadCount} chưa đọc` : ""}`} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen((open) => !open)} className="relative flex items-center gap-2 rounded-xl p-2 text-stone-700 transition hover:bg-green-50 hover:text-green-600"><div className="flex size-8 items-center justify-center rounded-full bg-green-100 text-green-700"><Bell className="size-4"/></div>{unreadCount > 0 && <span className="absolute -right-1 -top-1 grid min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">{unreadCount > 99 ? "99+" : unreadCount}</span>}</button>{notificationsOpen && <div className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-xl border bg-white shadow-xl"><div className="flex items-center justify-between border-b p-3"><b>Thông báo</b>{unreadCount > 0 && <button className="text-xs font-medium text-green-700" onClick={() => void markAllRead()}>Đọc tất cả</button>}</div><div className="max-h-96 overflow-auto">{notifications.length ? notifications.map((item) => <button key={item.id} onClick={() => void openNotification(item)} className={`block w-full border-b p-3 text-left hover:bg-stone-50 ${item.is_read ? "bg-white" : "bg-green-50"}`}><span className="block text-sm font-semibold">{item.title}</span><span className="mt-1 block text-xs text-stone-600">{item.message}</span><span className="mt-1 block text-[10px] text-stone-400">{new Date(item.created_at).toLocaleString("vi-VN")}</span></button>) : <p className="p-4 text-sm text-stone-500">Chưa có thông báo.</p>}</div></div>}</div>
@@ -201,19 +222,24 @@ export function BuyerHeader() {
                 type="button"
                 aria-haspopup="menu"
                 aria-expanded={accountMenuOpen}
+                aria-label={account ? `${account.name}, ID ${account.publicId}` : "Tài khoản"}
                 onClick={() => setAccountMenuOpen((open) => !open)}
                 className="flex items-center gap-2 p-2 text-stone-700 hover:text-green-600 hover:bg-green-50 rounded-xl transition"
               >
                 <div className="size-8 rounded-full bg-amber-100 flex items-center justify-center text-amber-700">
                   {avatarUrl ? <img src={avatarUrl} alt="Ảnh đại diện" className="size-8 rounded-full object-cover" /> : <User className="size-4" />}
                 </div>
-                <span className="hidden lg:inline text-xs font-medium text-left">
-                  <span className="block font-semibold">Tài khoản</span>
-                  <span className="text-stone-400">Người mua</span>
+                <span className="hidden max-w-36 text-left text-xs font-medium lg:block">
+                  <span className="block truncate font-semibold" title={account?.name}>{account?.name || "Tài khoản"}</span>
+                  {account && <span className="text-stone-600">ID: {account.publicId}</span>}
                 </span>
               </button>
               {accountMenuOpen && (
                 <div role="menu" className="absolute right-0 top-full z-50 mt-2 w-56 overflow-hidden rounded-xl border border-stone-200 bg-white p-1.5 shadow-xl">
+                  {account && <div className="border-b border-stone-200 px-3 py-2 text-xs">
+                    <span className="block break-words font-semibold">{account.name}</span>
+                    <span className="text-stone-600">ID: {account.publicId}</span>
+                  </div>}
                   {isLoggedIn ? (
                     <>
                       <button role="menuitem" type="button" onClick={() => { navigate("user-profile"); setAccountMenuOpen(false); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm text-stone-700 hover:bg-stone-50">
@@ -403,7 +429,7 @@ export function BuyerHeader() {
         <nav className="hidden lg:flex bg-white border-t border-stone-100">
           <div className="max-w-7xl mx-auto px-4 w-full flex items-center justify-between py-2">
             <div className="flex items-center gap-1">
-              {navItems.filter(item => item.page !== "buyer-saved" || accountRole === "customer").map((item, i) => (
+              {navItems.filter(item => item.page !== "buyer-saved" || accountRole === "customer" || accountRole === "seller").map((item, i) => (
                 <button
                   key={i}
                   onClick={() => navigate(item.page)}
@@ -443,7 +469,7 @@ export function BuyerHeader() {
           >
             <div className="px-4 py-4 space-y-3">
               <nav className="flex flex-col">
-                {navItems.filter(item => item.page !== "buyer-saved" || accountRole === "customer").map((item, i) => (
+                {navItems.filter(item => item.page !== "buyer-saved" || accountRole === "customer" || accountRole === "seller").map((item, i) => (
                   <button
                     key={i}
                     onClick={() => {

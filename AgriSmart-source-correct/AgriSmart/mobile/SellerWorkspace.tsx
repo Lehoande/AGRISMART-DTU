@@ -17,6 +17,8 @@ type CatalogItem = {
   harvest_date?: string; storage_condition?: string; traceability_code?: string; is_active: boolean | number;
 };
 type Sale = TrackingDetails & {
+  can_update_order_status?: boolean;
+  ghn_cod_expected?: number | null; ghn_cod_received?: number | null; ghn_cod_confirmed_at?: string | null;
   ghn_connected?: boolean; ghn_can_create?: boolean; ghn_client_code?: string; ghn_fee?: number | null; ghn_pickup_label?: string;
   shipping_ward?: string; shipping_district?: string; shipping_province?: string;
   id: number; status: string; payment_status: string; payment_method: string; created_at: string;
@@ -113,11 +115,10 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
     setError('');
     const load = async () => {
       try {
-        if (tab === 'summary' || tab === 'products') {
-          const shop = await request<Summary>('/seller/summary', undefined, token);
-          if (!active) return;
-          setSummary(shop);
-        }
+        const shop = await request<Summary>('/seller/summary', undefined, token);
+        if (!active) return;
+        setSummary(shop);
+        if (tab !== 'summary' && shop.seller?.status !== 'approved') return;
         if (tab === 'summary') {
           const lines = await request<ReportLine[]>(`/seller/sales-report?days=${days}`, undefined, token);
           const visits = await request<{ product_views: number; shop_views: number; viewers: number; purchasers: number }>(
@@ -270,10 +271,14 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
     }
   }
 
+  const canManage = summary?.seller?.status === 'approved' || tab === 'summary';
   return (
     <View style={styles.page}>
       <ScrollView style={styles.page} contentContainerStyle={styles.content}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={() => setReload(value => value + 1)} />}>
+        {!canManage && <Text accessibilityRole="text" style={styles.muted}>
+          {summary ? 'Gian hàng cần được duyệt trước khi quản lý bán hàng.' : 'Đang kiểm tra hồ sơ gian hàng…'}
+        </Text>}
         {!!notice && <Text accessibilityRole="alert" style={styles.notice}>{notice}</Text>}
         {!!error && <View style={styles.card}>
           <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
@@ -288,7 +293,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
                 ? shopStatus[summary.seller.status] ?? summary.seller.status : 'Chưa có hồ sơ gian hàng'}</Text>}
               {!!summary?.seller?.review_note && <Text style={styles.shopText}>{summary.seller.review_note}</Text>}
             </View>
-            {summary && <View style={styles.card}>
+            {summary?.seller?.status === 'approved' && <View style={styles.card}>
               <Text accessibilityRole="header" style={styles.title}>Việc cần làm</Text>
               <View style={styles.wrapped}>
                 <SellerButton label={`Chờ xác nhận (${summary.pending_orders})`} secondary
@@ -307,8 +312,10 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
             </View>}
             <View style={styles.card}>
               <SellerButton label="Xác minh số điện thoại" secondary onPress={onVerifyPhone} />
-              <SellerButton label="Đối soát chi trả" secondary onPress={() => { setNotice(''); setTab('payouts'); }} />
-              <SellerButton label="Mã giảm giá của gian hàng" secondary onPress={() => { setNotice(''); setTab('vouchers'); }} />
+              {summary?.seller?.status === 'approved' && <>
+                <SellerButton label="Đối soát chi trả" secondary onPress={() => { setNotice(''); setTab('payouts'); }} />
+                <SellerButton label="Mã giảm giá của gian hàng" secondary onPress={() => { setNotice(''); setTab('vouchers'); }} />
+              </>}
               <Text accessibilityRole="header" style={styles.title}>Doanh số</Text>
               <View style={styles.wrapped}>
                 {[7, 30, 90].map(period => <SellerButton key={period} label={`${period} ngày`} secondary={period !== days}
@@ -341,7 +348,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
             </View>
           </>
         )}
-        {tab === 'products' && (
+        {canManage && tab === 'products' && (
           <>
             <View style={styles.row}>
               <Text accessibilityRole="header" style={styles.title}>Sản phẩm</Text>
@@ -427,7 +434,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
             ))}
           </>
         )}
-        {tab === 'orders' && (
+        {canManage && tab === 'orders' && (
           <>
             <Text accessibilityRole="header" style={styles.title}>Đơn bán</Text>
             <TextInput accessibilityLabel="Tìm đơn bán" placeholder="Mã đơn, tên người nhận hoặc mã vận đơn"
@@ -439,7 +446,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
             </ScrollView>
             {!loading && !visibleOrders.length && <Text style={styles.muted}>Chưa có đơn ở trạng thái này.</Text>}
             {visibleOrders.map(order => {
-              const next = order.status === 'pending' ? 'confirmed' : order.status === 'confirmed' ? 'shipping' : null;
+              const next = order.can_update_order_status ? (order.status === 'pending' ? 'confirmed' : order.status === 'confirmed' ? 'shipping' : null) : null;
               const waitsForPayment = order.payment_method !== 'cod' && order.payment_status !== 'paid';
               return (
                 <View key={order.id} style={styles.card}>
@@ -457,10 +464,19 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
                     </View>
                   ))}
                   <Text style={styles.name}>Tạm tính của gian hàng · {money.format(Number(order.seller_subtotal))}</Text>
+                  {order.payment_method === 'cod' && order.ghn_cod_expected != null && (
+                    <View style={styles.field}>
+                      <Text style={styles.muted}>COD kiện GHN · {money.format(Number(order.ghn_cod_expected))}</Text>
+                      <Text style={styles.muted}>{order.ghn_cod_confirmed_at && order.ghn_cod_received != null
+                        ? `Đã đối soát · ${money.format(Number(order.ghn_cod_received))}`
+                        : 'Chờ AgriSmart đối soát'}</Text>
+                    </View>
+                  )}
                   {['confirmed', 'shipping', 'completed'].includes(order.status) && (
                     <SellerButton label="In phiếu đóng gói" secondary onPress={() => void printOrder(order)} />
                   )}
                   {!!order.packed_at && <Text style={styles.notice}>Đã đóng gói</Text>}
+                  {!order.tracking_number && <Text style={styles.muted}>GHN · Chưa có mã vận đơn</Text>}
                   {!!order.tracking_number && <Text selectable style={styles.muted}>{order.carrier} · {order.tracking_number}</Text>}
                   <ShipmentTracking details={order} textStyle={styles.muted} />
                   {!!order.ghn_pickup_label && <Text style={styles.muted}>{order.ghn_pickup_label}</Text>}
@@ -476,13 +492,12 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
                   {!order.ghn_client_code && ['confirmed', 'shipping'].includes(order.status) && (
                     packing?.id === order.id ? (
                       <View style={styles.field}>
-                        <TextInput accessibilityLabel="Hãng vận chuyển" placeholder="Hãng vận chuyển" style={styles.input} maxLength={80}
-                          editable={!busy} value={packing.carrier} onChangeText={value => setPacking({ ...packing, carrier: value })} />
+                        <Text style={styles.muted}>Đơn vị vận chuyển · GHN</Text>
                         <TextInput accessibilityLabel="Mã vận đơn" placeholder="Mã vận đơn" style={styles.input} maxLength={100}
                           editable={!busy} value={packing.tracking_number} onChangeText={value => setPacking({ ...packing, tracking_number: value })} />
                         <View style={styles.wrapped}>
                           <SellerButton label="Lưu đóng gói" disabled={busy} onPress={() => void runUpdate(
-                            `/seller/orders/${order.id}/fulfillment`, 'PATCH', packing, 'Đã lưu thông tin đóng gói.',
+                            `/seller/orders/${order.id}/fulfillment`, 'PATCH', { ...packing, carrier: packing.tracking_number.trim() ? 'GHN' : '' }, 'Đã lưu thông tin đóng gói.',
                           )} />
                           <SellerButton label="Đóng" secondary disabled={busy} onPress={() => setPacking(null)} />
                         </View>
@@ -490,6 +505,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
                     ) : <SellerButton label={order.packed_at ? 'Sửa vận đơn' : 'Đóng gói / nhập vận đơn'} secondary disabled={busy}
                       onPress={() => setPacking({ id: order.id, carrier: order.carrier ?? '', tracking_number: order.tracking_number ?? '' })} />
                   )}
+                  {!order.can_update_order_status && <Text style={styles.muted}>AgriSmart cập nhật trạng thái chung của đơn nhiều gian hàng.</Text>}
                   {next && (waitsForPayment ? <Text style={styles.muted}>Đang chờ xác nhận thanh toán.</Text> :
                     <SellerButton label={next === 'confirmed' ? 'Xác nhận đơn' : 'Chuyển sang giao'} disabled={busy || loading}
                       onPress={() => void runUpdate(`/orders/${order.id}/status`, 'PATCH', { status: next }, 'Đã cập nhật đơn bán.')} />)}
@@ -498,7 +514,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
             })}
           </>
         )}
-        {tab === 'reviews' && (
+        {canManage && tab === 'reviews' && (
           <>
             <Text accessibilityRole="header" style={styles.title}>Đánh giá của khách</Text>
             {!loading && !reviews.length && <Text style={styles.muted}>Gian hàng chưa có đánh giá.</Text>}
@@ -512,7 +528,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
             ))}
           </>
         )}
-        {tab === 'payouts' && <>
+        {canManage && tab === 'payouts' && <>
           <Text accessibilityRole="header" style={styles.title}>Đối soát chi trả</Text>
           <Text style={styles.muted}>Tối đa 100 đơn gần nhất đã hoàn thành và ghi nhận thanh toán.</Text>
           {!loading && !payouts.length && <Text style={styles.muted}>Chưa có đơn đủ điều kiện đối soát.</Text>}
@@ -529,7 +545,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
             {!!item.paid_at && <Text style={styles.muted}>{new Date(item.paid_at).toLocaleString('vi-VN')}</Text>}
           </View>)}
         </>}
-        {tab === 'vouchers' && (
+        {canManage && tab === 'vouchers' && (
           <>
             <Text accessibilityRole="header" style={styles.title}>Mã giảm giá của gian hàng</Text>
             <View style={styles.card}>
@@ -557,7 +573,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
             {!loading && !vouchers.length && <Text style={styles.muted}>Gian hàng chưa phát hành mã.</Text>}
           </>
         )}
-        {tab === 'support' && (
+        {canManage && tab === 'support' && (
           <>
             <Text accessibilityRole="header" style={styles.title}>Yêu cầu hỗ trợ</Text>
             {!loading && !issues.length && <Text style={styles.muted}>Chưa có yêu cầu của người mua.</Text>}
@@ -670,6 +686,7 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
     storage_condition: item?.storage_condition ?? '', image_url: item?.image_url ?? '', video_url: item?.video_url ?? '', description: item?.description ?? '',
   }));
   const [photos, setPhotos] = useState<Photo[]>([]);
+  const [video, setVideo] = useState<{ uri: string; name: string } | null>(null);
   const [picking, setPicking] = useState(false);
   const savedProductId = useRef(item?.id);
   const [category, setCategory] = useState<number | null>(item?.category_id ?? null);
@@ -677,13 +694,32 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
   const [error, setError] = useState('');
   const submitLock = useRef(false);
 
+  async function pickVideo() {
+    if (picking || saving) return;
+    setPicking(true);
+    setError('');
+    try {
+      const result = await launchImageLibraryAsync({ mediaTypes: ['videos'] });
+      if (result.canceled) return;
+      const [asset] = result.assets;
+      const name = asset.fileName ?? asset.uri.split('/').pop() ?? '';
+      if (!/\.mp4$/i.test(name) && asset.mimeType !== 'video/mp4') throw new Error('Hãy chọn video định dạng MP4.');
+      if ((asset.fileSize ?? 0) > 10 * 1024 * 1024) throw new Error('Video tối đa 10 MB.');
+      setVideo({ uri: asset.uri, name: name || 'Video đã chọn' });
+    } catch (reason) {
+      setError(message(reason, 'Không chọn được video.'));
+    } finally {
+      setPicking(false);
+    }
+  }
+
   async function pickPhotos() {
     if (picking || saving) return;
     setPicking(true);
     setError('');
     try {
       const result = await launchImageLibraryAsync({
-        mediaTypes: ['images'], allowsMultipleSelection: true, selectionLimit: 5, base64: true, quality: 0.5,
+        mediaTypes: ['images'], allowsMultipleSelection: true, selectionLimit: 4, base64: true, quality: 0.5,
       });
       if (result.canceled) return;
       const images = result.assets.flatMap(asset => asset.base64 ? [{ uri: asset.uri, data: asset.base64 }] : []);
@@ -692,7 +728,7 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
         || images.reduce((size, image) => size + image.data.length, 0) > Math.ceil(8 * 1024 * 1024 / 3) * 4) {
         throw new Error('Mỗi ảnh tối đa 4 MB và tổng dung lượng tối đa 8 MB.');
       }
-      setPhotos(images.slice(0, 5));
+      setPhotos(images.slice(0, 4));
     } catch (reason) {
       setError(message(reason, 'Không mở được thư viện.'));
     } finally {
@@ -715,6 +751,10 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
       setError('Liên kết ảnh cần bắt đầu bằng https:// hoặc http://.');
       return;
     }
+    if ((!savedProductId.current || photos.length) && (photos.length < 2 || photos.length > 4)) {
+      setError('Sản phẩm cần từ 2 đến 4 ảnh.');
+      return;
+    }
     const harvest = form.harvest_date.trim();
     if (harvest && (!/^\d{4}-\d{2}-\d{2}$/.test(harvest) || Number.isNaN(Date.parse(harvest))
       || new Date(harvest).toISOString().slice(0, 10) !== harvest)) {
@@ -724,22 +764,46 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
     submitLock.current = true;
     setSaving(true);
     try {
+      const api = process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '');
+      let videoBytes: ArrayBuffer | undefined;
+      if (video) {
+        if (!api) throw new Error('Chưa cấu hình địa chỉ API.');
+        const local = await fetch(video.uri);
+        videoBytes = await local.arrayBuffer();
+        if (videoBytes.byteLength < 16 || videoBytes.byteLength > 10 * 1024 * 1024) {
+          throw new Error('Chọn tệp video MP4 hợp lệ, tối đa 10 MB.');
+        }
+      }
+      const videoUrl = form.video_url.trim();
       const id = savedProductId.current;
       const result = await request<{ id?: number }>(id ? `/products/${id}` : '/products', {
         name, price, stock, unit: form.unit.trim(), origin: form.origin.trim(),
         region: form.region.trim() || null, harvest_date: harvest || null, certification: form.certification.trim() || null,
-        storage_condition: form.storage_condition.trim() || null, image_url: form.image_url.trim(), video_url: form.video_url.trim() || null,
+        storage_condition: form.storage_condition.trim() || null, image_url: form.image_url.trim(),
+        ...(!video && !/^\/(?:api\/)?products\/\d+\/video$/.test(videoUrl) && { video_url: videoUrl || null }),
         description: form.description.trim(), category_id: category,
+        ...(!id && { photos: photos.map(photo => ({ mimeType: 'image/jpeg', data: photo.data })) }),
       }, token, id ? 'PATCH' : 'POST');
       savedProductId.current = id ?? result.id;
-      if (photos.length && savedProductId.current) {
+      if (videoBytes && savedProductId.current) {
+        const uploaded = await fetch(`${api}/seller/products/${savedProductId.current}/video`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'video/mp4' },
+          body: videoBytes,
+        });
+        if (!uploaded.ok) {
+          const response = await uploaded.json().catch(() => null);
+          throw new Error(response?.message || 'Không tải được video sản phẩm.');
+        }
+      }
+      if (id && photos.length && savedProductId.current) {
         await request(`/seller/products/${savedProductId.current}/photos`, {
           images: photos.map(photo => ({ mimeType: 'image/jpeg', data: photo.data })),
         }, token, 'PUT');
       }
       onSaved();
     } catch (reason) {
-      const note = savedProductId.current && !item && photos.length ? ' Sản phẩm đã được tạo. Bấm Lưu để thử lại phần ảnh.' : '';
+      const note = savedProductId.current && !item && (photos.length || video) ? ' Sản phẩm đã được tạo. Bấm Lưu để thử lại phần tải ảnh hoặc video.' : '';
       setError(message(reason, 'Không lưu được sản phẩm.') + note);
     } finally {
       submitLock.current = false;
@@ -761,7 +825,7 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
               disabled={saving} onPress={() => setCategory(option.id)} />
           ))}
         </View>
-        <SellerButton label={picking ? 'Đang mở thư viện…' : 'Chọn tối đa 5 ảnh'} secondary disabled={saving || picking}
+        <SellerButton label={picking ? 'Đang mở thư viện…' : 'Chọn từ 2 đến 4 ảnh'} secondary disabled={saving || picking}
           onPress={() => void pickPhotos()} />
         {!!item?.photo_count && !photos.length && <Text style={styles.muted}>{item.photo_count} ảnh đã lưu. Chọn ảnh mới để thay bộ ảnh.</Text>}
         {!!photos.length && <ScrollView horizontal contentContainerStyle={styles.actions}>
@@ -772,11 +836,23 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
             </View>
           ))}
         </ScrollView>}
+        <SellerButton label="Chọn video MP4 từ thư viện" secondary disabled={saving || picking} onPress={() => void pickVideo()} />
+        <Text style={styles.muted}>1 video MP4, tối đa 10 MB.</Text>
+        {video && <View style={styles.field}>
+          <Text style={styles.muted}>{video.name}</Text>
+          <SellerButton label="Bỏ video đã chọn" secondary disabled={saving} onPress={() => setVideo(null)} />
+        </View>}
         {productFields.map(({ key, label, max }) => (
           <View key={key} style={styles.field}>
             <Text style={styles.muted}>{label}</Text>
-            <TextInput accessibilityLabel={label} style={styles.input} maxLength={max} value={form[key]}
-              multiline={key === 'description'} editable={!saving}
+            {key === 'video_url' && /^\/(?:api\/)?products\/\d+\/video$/.test(form.video_url) && <View style={styles.field}>
+              <Text style={styles.muted}>Đã tải video lên</Text>
+              <SellerButton label="Gỡ video đã lưu" secondary disabled={saving || !!video}
+                onPress={() => setForm(current => ({ ...current, video_url: '' }))} />
+            </View>}
+            <TextInput accessibilityLabel={label} style={styles.input} maxLength={max}
+              value={key === 'video_url' && /^\/(?:api\/)?products\/\d+\/video$/.test(form.video_url) ? '' : form[key]}
+              multiline={key === 'description'} editable={!saving && !(key === 'video_url' && video)}
               keyboardType={key === 'price' || key === 'stock' ? 'number-pad' : (key === 'image_url' || key === 'video_url') ? 'url' : 'default'}
               autoCapitalize={key === 'image_url' || key === 'video_url' ? 'none' : 'sentences'}
               onChangeText={value => setForm(current => ({ ...current, [key]: value }))} />

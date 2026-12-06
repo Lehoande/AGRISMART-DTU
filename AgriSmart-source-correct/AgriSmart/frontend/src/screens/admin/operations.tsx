@@ -1,4 +1,5 @@
 "use client";
+import { deferEffect } from "@/lib/defer-effect";
 import { useEffect, useState } from "react";
 import { AdminProduct, AdminReview, AdminUser, adjustInventory, deleteAdminReview, getAdminProducts, getAdminReviews, getAdminUsers, getInventory, setAdminProductVisibility, setAdminUserRole } from "@/lib/api-client";
 import { createAdminShippingVoucher, getAdminShippingVouchers, setAdminShippingVoucherActive, type AdminShippingVoucher } from "@/lib/api-client";
@@ -15,22 +16,26 @@ export function AdminOperationsPage({ isAdmin = false }: { isAdmin?: boolean }) 
   const { toast } = useToast();
   const shortcut = useNav(state => state.selectedSearchQuery);
   const [tab,setTab]=useState<Tab>("users");
-  useEffect(() => {
+  const [lowOnly,setLowOnly]=useState(false);
+  useEffect(() => deferEffect(() => {
     if (shortcut === "payouts" || shortcut === "refunds") { if (isAdmin) setTab(shortcut); }
     if (shortcut === "disputes" || shortcut === "products" || shortcut === "inventory") setTab(shortcut);
     if (shortcut === "inventory") setLowOnly(true);
-  }, [shortcut, isAdmin]);
+  }), [shortcut, isAdmin]);
   const [productQuery, setProductQuery] = useState("");
   const [productVisibility, setProductVisibility] = useState("all");
   const [users,setUsers]=useState<AdminUser[]>([]);
+  const [publicIdQuery, setPublicIdQuery] = useState("");
   const [products,setProducts]=useState<AdminProduct[]>([]);
   const [inventory,setInventory]=useState<Awaited<ReturnType<typeof getInventory>>["items"]>([]);
   const [reviews,setReviews]=useState<AdminReview[]>([]);
   const [loading,setLoading]=useState(false);
-  const [lowOnly,setLowOnly]=useState(false);
   const [search,setSearch]=useState("");
-  const load=async()=>{setLoading(true);try{if(tab==="users")setUsers(await getAdminUsers());if(tab==="products")setProducts(await getAdminProducts());if(tab==="inventory")setInventory((await getInventory({search,lowStockOnly:lowOnly})).items);if(tab==="reviews")setReviews(await getAdminReviews());}catch(e){toast({title:"Không tải được dữ liệu",description:e instanceof Error?e.message:"Thử lại sau.",variant:"destructive"});}finally{setLoading(false);}};
-  useEffect(()=>{void load();},[tab,lowOnly]);
+  const load=async()=>{setLoading(true);try{if(tab==="users")setUsers(await getAdminUsers(publicIdQuery));if(tab==="products")setProducts(await getAdminProducts());if(tab==="inventory")setInventory((await getInventory({search,lowStockOnly:lowOnly})).items);if(tab==="reviews")setReviews(await getAdminReviews());}catch(e){toast({title:"Không tải được dữ liệu",description:e instanceof Error?e.message:"Thử lại sau.",variant:"destructive"});}finally{setLoading(false);}};
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [tab,lowOnly]);
   const roleChange=async(id:number,role:string)=>{try{await setAdminUserRole(id,role);setUsers(v=>v.map(u=>u.id===id?{...u,role}:u));toast({title:"Đã cập nhật vai trò"});}catch(e){toast({title:"Không đổi được vai trò",description:e instanceof Error?e.message:"Thử lại sau.",variant:"destructive"});}};
   const visibility=async(p:AdminProduct, reason: string)=>{try{const next=await setAdminProductVisibility(p.id,!p.is_active, reason);setProducts(v=>v.map(x=>x.id===p.id?{...x,is_active:next.is_active}:x));toast({title:next.is_active?"Đã mở bán sản phẩm":"Đã ẩn sản phẩm"});}catch(e){toast({title:"Không cập nhật được sản phẩm",description:e instanceof Error?e.message:"Thử lại sau.",variant:"destructive"}); throw e;}};
   const stockChange=async(id:number)=>{const amount=Number(window.prompt("Nhập số lượng thay đổi (số dương để nhập kho, số âm để xuất kho):"));if(!Number.isInteger(amount)||amount===0)return;const reason=window.prompt("Lý do điều chỉnh kho",amount>0?"Nhập kho":"Xuất kho");if(reason===null)return;try{await adjustInventory(id,{delta:amount,reason});toast({title:"Đã cập nhật tồn kho"});await load();}catch(e){toast({title:"Không cập nhật được kho",description:e instanceof Error?e.message:"Thử lại sau.",variant:"destructive"});}};
@@ -38,7 +43,7 @@ export function AdminOperationsPage({ isAdmin = false }: { isAdmin?: boolean }) 
   const tabs:[Tab,string][]=[["users","Người dùng"],["products","Sản phẩm"],["inventory","Kho hàng"],["reviews","Đánh giá"],["disputes","Khiếu nại & đổi trả"]];
   if (isAdmin) tabs.push(["shipping", "Voucher vận chuyển"], ["refunds", "Hoàn tiền"], ["payouts", "Chi trả Seller"]);
   return <main className="space-y-5 p-4 lg:p-8"><header className="flex flex-wrap items-end justify-between gap-3"><div><h1 className="text-2xl font-bold">Quản lý hệ thống</h1><p className="text-sm text-stone-500">Danh sách lấy trực tiếp từ cơ sở dữ liệu; thay đổi được ghi nhận ngay.</p></div><Button variant="outline" disabled={loading} onClick={()=>void load()}>{loading?"Đang tải…":"Tải lại"}</Button></header><nav className="flex flex-wrap gap-2">{tabs.map(([id,label])=><Button key={id} variant={tab===id?"default":"outline"} onClick={()=>setTab(id)}>{label}</Button>)}</nav>
-    {tab==="users"&&<section className="overflow-x-auto rounded-xl border bg-white"><table className="w-full text-left text-sm"><thead className="bg-stone-50"><tr><th className="p-3">Tài khoản</th><th className="p-3">Liên hệ</th><th className="p-3">Vai trò</th><th className="p-3">Ngày tạo</th></tr></thead><tbody className="divide-y">{users.map(u=><tr key={u.id}><td className="p-3"><b>{u.name}</b><div className="text-xs text-stone-500">{u.email}</div></td><td className="p-3">{u.phone||"—"}</td><td className="p-3"><select aria-label={`Vai trò ${u.name}`} disabled={!isAdmin} value={u.role} onChange={e=>void roleChange(u.id,e.target.value)} className="rounded-md border p-2">{["customer","seller","staff","manager","admin"].map(r=><option key={r} value={r}>{r}</option>)}</select></td><td className="p-3">{new Date(u.created_at).toLocaleDateString("vi-VN")}</td></tr>)}</tbody></table></section>}
+    {tab==="users"&&<section className="overflow-x-auto rounded-xl border bg-white"><form className="flex flex-wrap gap-2 border-b p-3" onSubmit={event => { event.preventDefault(); void load(); }}><input aria-label="Mã tài khoản" placeholder="Tìm theo mã tài khoản" className="rounded-md border px-3 py-2" value={publicIdQuery} onChange={event => setPublicIdQuery(event.target.value)} /><Button type="submit" variant="outline" disabled={loading}>Tìm</Button></form><table className="w-full text-left text-sm"><thead className="bg-stone-50"><tr><th className="p-3">Tài khoản</th><th className="p-3">Liên hệ</th><th className="p-3">Vai trò</th><th className="p-3">Ngày tạo</th></tr></thead><tbody className="divide-y">{users.map(u=><tr key={u.id}><td className="p-3"><b>{u.name}</b><div className="text-xs text-stone-500">{u.email}</div><div className="text-xs font-semibold text-green-800">{u.public_id}</div></td><td className="p-3">{u.phone||"—"}</td><td className="p-3"><select aria-label={`Vai trò ${u.name}`} disabled={!isAdmin} value={u.role} onChange={e=>void roleChange(u.id,e.target.value)} className="rounded-md border p-2">{["customer","seller","staff","manager","admin"].map(r=><option key={r} value={r}>{r}</option>)}</select></td><td className="p-3">{new Date(u.created_at).toLocaleDateString("vi-VN")}</td></tr>)}</tbody></table></section>}
     {tab==="products" && <section className="space-y-3">
       <div className="flex flex-wrap gap-3">
         <input aria-label="Tìm sản phẩm" value={productQuery} onChange={event => setProductQuery(event.target.value)}
@@ -93,7 +98,10 @@ function AdminShippingVouchers() {
     }
   }
 
-  useEffect(() => { void update(); }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void update(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   return <section className="space-y-4">
     <form className="space-y-4 rounded-xl border bg-white p-5" onSubmit={event => {

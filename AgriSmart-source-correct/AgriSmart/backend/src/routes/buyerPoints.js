@@ -1,10 +1,10 @@
 const router = require('express').Router();
 const pool = require('../db');
-const { auth, allowRoles } = require('../middleware');
+const { auth, allowRoles, BUYER_ROLES } = require('../middleware');
 const asyncHandler = require('../lib/asyncHandler');
 const { earnPerVnd, pointValue, maxRedeemPercent, getBalance } = require('../services/loyaltyPoints');
 
-router.get('/', auth(), allowRoles('customer'), asyncHandler(async (req, res) => {
+router.get('/', auth(), allowRoles(...BUYER_ROLES), asyncHandler(async (req, res) => {
   const [balance, [history]] = await Promise.all([
     getBalance(pool, req.user.id),
     pool.query(

@@ -118,6 +118,7 @@ export function UserProfilePage() {
     setIsSaving(true);
     try {
       const updated = await updateMyProfile({ name: form.name.trim(), phone: form.phone.trim(), address: form.address.trim(), ward: form.ward.trim(), district: form.district.trim(), province: form.province.trim() });
+      window.dispatchEvent(new Event("agrismart-profile-updated"));
       setProfile(updated);
       setForm({ name: updated.name, phone: updated.phone || "", address: updated.address || "", ward: updated.ward || "", district: updated.district || "", province: updated.province || "" });
       setIsEditing(false);
@@ -182,6 +183,15 @@ export function UserProfilePage() {
             <div className="flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-xl font-bold">{profile?.name || (isLoading ? "Đang tải hồ sơ…" : "Hồ sơ người dùng")}</h2>
+                {profile?.public_id && <div className="mt-1 flex items-center gap-2 text-sm">
+                  <span>Mã tài khoản <strong className="select-all">{profile.public_id}</strong></span>
+                  <button type="button" className="font-semibold text-green-800 underline" onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(profile.public_id);
+                      toast({ title: "Đã sao chép mã tài khoản" });
+                    } catch { window.prompt("Sao chép mã tài khoản", profile.public_id); }
+                  }}>Sao chép</button>
+                </div>}
                 <Badge className="bg-green-100 text-green-700 gap-1">
                   <CheckCircle2 className="size-3" /> {profile?.role === "seller" ? "Tài khoản người bán" : "Tài khoản người mua"}
                 </Badge>

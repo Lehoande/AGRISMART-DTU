@@ -1,4 +1,5 @@
 "use client";
+import { deferEffect } from "@/lib/defer-effect";
 import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { isSellerPage, readSavedNavigation, useNav, type PageId } from "@/lib/nav-store";
@@ -89,7 +90,7 @@ export function Storefront({ portal = "buyer" }: { portal?: "buyer" | "seller" }
     };
   }, []);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     const pageAtStart = useNav.getState().currentPage;
     const query = new URLSearchParams(window.location.search);
     const paymentResult = query.get("payment_result");
@@ -166,9 +167,9 @@ export function Storefront({ portal = "buyer" }: { portal?: "buyer" | "seller" }
       })
       .finally(() => { if (active) setSessionRestored(true); });
     return () => { active = false; };
-  }, [homePage, navigate, sellerPortal]);
+  }), [homePage, navigate, sellerPortal]);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     if (!sessionRestored) return;
     if (sellerPortal) {
       if (!authenticatedRole && !isPublicPage(currentPage)) navigate("login");
@@ -184,7 +185,7 @@ export function Storefront({ portal = "buyer" }: { portal?: "buyer" | "seller" }
     }
     const permittedPages = rolePages[authenticatedRole] || rolePages.customer;
     if (!permittedPages.includes(currentPage) && !isPublicPage(currentPage)) navigate(homePage);
-  }, [authenticatedRole, currentPage, homePage, navigate, sellerPortal, sessionRestored]);
+  }), [authenticatedRole, currentPage, homePage, navigate, sellerPortal, sessionRestored]);
 
   const renderPage = () => {
     switch (currentPage) {

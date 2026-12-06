@@ -37,7 +37,7 @@ router.post('/buyer-answer', auth(false), asyncHandler(async (req, res) => {
   if (ids.length) {
     const [rows] = await pool.query(`SELECT p.id,p.name,p.description,p.price,p.unit,p.origin,p.region,p.harvest_date,p.certification,p.traceability_code,p.storage_condition,p.stock
       FROM products p WHERE p.id IN (${ids.map(() => '?').join(',')}) AND p.is_active=1
-      AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp WHERE sp.user_id=p.seller_id AND sp.status='approved'))`, ids);
+      AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id=p.seller_id AND sp.status='approved'))`, ids);
     products.push(...rows);
   }
   if (!products.length) {
@@ -158,7 +158,7 @@ router.post('/buyer-image-search', asyncHandler(async (req, res) => {
   const [rows] = await pool.query(
     `SELECT p.id FROM products p LEFT JOIN categories c ON c.id=p.category_id
      WHERE p.is_active=1 AND p.stock>0
-     AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp WHERE sp.user_id=p.seller_id AND sp.status='approved'))
+     AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id=p.seller_id AND sp.status='approved'))
      AND (${where}) ORDER BY p.created_at DESC LIMIT 50`, patterns,
   );
   res.json({ terms, ids: rows.map(row => Number(row.id)) });

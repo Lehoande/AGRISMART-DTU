@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
+import { v4 as createCheckoutKey } from "uuid";
 import {
   Home as HomeIcon,
   ChevronRight,
@@ -254,7 +255,7 @@ export function BuyerCheckoutPage() {
     setIsSubmitting(true);
     try {
       const storageKey = checkoutKeyStorageKey();
-      checkoutIdempotencyKey.current ||= window.sessionStorage.getItem(storageKey) || window.crypto.randomUUID();
+      checkoutIdempotencyKey.current ||= window.sessionStorage.getItem(storageKey) || createCheckoutKey();
       window.sessionStorage.setItem(storageKey, checkoutIdempotencyKey.current);
       const orderItems = items.map(item => {
         const productId = Number(item.product.id);

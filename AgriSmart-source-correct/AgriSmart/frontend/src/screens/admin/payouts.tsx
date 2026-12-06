@@ -42,7 +42,8 @@ export function AdminPayouts() {
   }
 
   useEffect(() => {
-    void load("", null);
+    const timer = window.setTimeout(() => { void load("", null); }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   async function update(item: AdminSellerPayout, action: "prepare" | "record" | "cancel") {

@@ -50,15 +50,39 @@ function packagePayload(order, lines, sellerId, config, input) {
   const owned = lines.filter(line => Number(line.seller_id) === Number(sellerId));
   if (!owned.length) throw new AppError(404, 'Không tìm thấy mặt hàng của gian hàng trong đơn.');
   const unpaidCod = order.payment_method === 'cod' && order.payment_status === 'unpaid';
-  if (unpaidCod && owned.length !== lines.length) {
-    throw new AppError(409, 'Đơn COD có nhiều gian hàng cần được xử lý thủ công để tránh thu trùng tiền.');
-  }
   if (!unpaidCod && order.payment_status !== 'paid') {
     throw new AppError(409, 'Đơn cần được xác nhận đã thanh toán trước khi tạo vận đơn.');
   }
-  const cod = unpaidCod ? Number(order.total) : 0;
-  if (!Number.isSafeInteger(cod) || cod < 0 || cod > 50000000) {
-    throw new AppError(400, 'Tiền thu hộ của đơn vượt giới hạn GHN hoặc không phải số đồng nguyên.');
+  const orderTotal = unpaidCod ? Number(order.total) : 0;
+  let cod = Math.round(orderTotal);
+  if (!Number.isFinite(orderTotal) || orderTotal < 0 || !Number.isSafeInteger(cod) || cod > 50000000) {
+    throw new AppError(400, 'Tiền thu hộ của đơn không hợp lệ hoặc vượt giới hạn GHN.');
+  }
+  if (unpaidCod && owned.length !== lines.length) {
+    const weights = new Map();
+    const netLines = refundAmounts(order, lines);
+    const net = new Map();
+    for (const [index, line] of lines.entries()) {
+      const shop = Number(line.seller_id);
+      const weight = Math.round(Number(line.unit_price) * 100) * Number(line.quantity);
+      if (!Number.isSafeInteger(shop) || shop < 1 || !Number.isSafeInteger(weight) || weight < 1) {
+        throw new AppError(409, 'Thiếu thông tin mặt hàng để chia tiền thu hộ COD giữa các kiện.');
+      }
+      weights.set(shop, (weights.get(shop) ?? 0n) + BigInt(weight));
+      const netCents = Math.round(netLines[index].amount * 100);
+      if (!Number.isSafeInteger(netCents) || netCents < 0) throw new AppError(409, 'Dữ liệu giảm giá của đơn không hợp lệ.');
+      net.set(shop, (net.get(shop) ?? 0n) + BigInt(netCents));
+    }
+    const totalWeight = [...weights.values()].reduce((sum, weight) => sum + weight, 0n);
+    const ids = [...weights.keys()].sort((a, b) => a - b);
+    const totalCod = BigInt(cod);
+    const netTotal = [...net.values()].reduce((sum, value) => sum + value, 0n);
+    const extra = totalCod * 100n - netTotal;
+    const share = id => extra >= 0n ? net.get(id) * totalWeight + extra * weights.get(id) : net.get(id);
+    const divisor = extra >= 0n ? 100n * totalWeight : netTotal;
+    const preceding = ids.filter(id => id < Number(sellerId)).reduce((sum, id) => sum + share(id), 0n);
+    const scale = extra >= 0n ? 1n : totalCod;
+    cod = Number(scale * (preceding + share(Number(sellerId))) / divisor - scale * preceding / divisor);
   }
   const shift = input.pick_shift == null ? [] : [measure('pick_shift', 2147483647)];
   const weight = measure('weight', 19999);
@@ -95,3 +119,4 @@ async function pickupShifts(config) {
 }
 
 module.exports = { shippingConfig, ghnCall, packagePayload, previewHash, quoteDetails, pickupShifts };
+const { refundAmounts } = require('./refundAmounts');

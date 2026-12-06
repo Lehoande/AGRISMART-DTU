@@ -224,27 +224,11 @@ export function SellerOrdersPage() {
 
               <SellerFulfillment order={o} reload={loadOrders} />
               <div className="flex flex-wrap gap-2 mt-3">
-                {o.status === "pending" && <Button size="sm" onClick={() => updateStatus(Number(o.id), "confirmed")}>Xác nhận đơn</Button>}
-                {o.status === "confirmed" && <Button size="sm" onClick={() => updateStatus(Number(o.id), "shipping")}>Chuyển sang giao</Button>}
-                {o.status === "shipping" && (o.payment_method === "cod" || o.payment_status === "paid") && (
-                  <Button size="sm" className="bg-green-700 hover:bg-green-800" onClick={() => updateStatus(Number(o.id), "completed")}>
-                    Hoàn thành đơn
-                  </Button>
-                )}
-                {o.status === "pending" && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="text-red-600 border-red-200 hover:bg-red-50"
-                    onClick={() => {
-                      if (window.confirm(`Hủy đơn hàng #${o.id}? Tồn kho sẽ được hoàn lại.`)) {
-                        void updateStatus(Number(o.id), "cancelled");
-                      }
-                    }}
-                  >
-                    Hủy đơn
-                  </Button>
-                )}
+                {!!o.can_update_order_status && o.status === "pending" && (o.payment_method === "cod" || o.payment_status === "paid") && <Button size="sm" onClick={() => updateStatus(Number(o.id), "confirmed")}>Xác nhận đơn</Button>}
+                {!!o.can_update_order_status && o.status === "confirmed" && (o.payment_method === "cod" || o.payment_status === "paid") && <Button size="sm" onClick={() => updateStatus(Number(o.id), "shipping")}>Chuyển sang giao</Button>}
+                {!o.can_update_order_status && <p className="text-sm text-stone-600">AgriSmart cập nhật trạng thái chung của đơn nhiều gian hàng.</p>}
+                {["pending", "confirmed"].includes(o.status) && o.payment_method !== "cod" && o.payment_status !== "paid" &&
+                  <p className="text-sm text-stone-600">Đang chờ xác nhận thanh toán.</p>}
               </div>
             </motion.div>
           );

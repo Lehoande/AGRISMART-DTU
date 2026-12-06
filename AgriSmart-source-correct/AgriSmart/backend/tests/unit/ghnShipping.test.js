@@ -21,13 +21,39 @@ test('builds a single-shop COD shipment from order data and uses a stable retry 
   assert.notEqual(previewHash({ ...config, environment: 'production' }, result), previewHash(config, result));
 });
 
-test('rejects multi-seller unpaid COD and unpaid bank orders before carrier submission', () => {
+test('rejects COD without line amounts and rejects unpaid bank orders', () => {
   const multi = [...lines, { ...lines[0], seller_id: 8 }];
   assert.throws(() => packagePayload(order, multi, 7, config, parcel), { status: 409 });
   assert.throws(() => packagePayload({ ...order, payment_method: 'banking' }, lines, 7, config, parcel), { status: 409 });
   assert.equal(packagePayload({ ...order, payment_status: 'paid' }, multi, 7, config, parcel).cod_amount, 0);
 });
 
+test('splits multi-shop COD deterministically and preserves every dong', () => {
+  const multi = [{ ...lines[0], unit_price: 40000 }, { ...lines[0], product_id: 17, seller_id: 8, quantity: 1, unit_price: 50000 }];
+  const first = packagePayload(order, multi, 7, config, parcel);
+  const second = packagePayload(order, [...multi].reverse(), 8, config, parcel);
+  assert.equal(first.cod_amount, 76923);
+  assert.equal(first.cod_amount + second.cod_amount, 125000);
+  assert.notEqual(first.client_order_code, second.client_order_code);
+  assert.deepEqual(first.items.map(item => item.code), ['16']);
+  assert.deepEqual(second.items.map(item => item.code), ['17']);
+});
+
+test('keeps a shop voucher on that shop parcel and allocates shared shipping separately', () => {
+  const two = [{ ...lines[0], quantity: 1, unit_price: 100000 }, { ...lines[0], product_id: 17, seller_id: 8, quantity: 1, unit_price: 100000 }];
+  const discounted = { ...order, total: 190000, discount_amount: 20000, discount_target: 'items', discount_seller_id: 7 };
+  assert.equal(packagePayload(discounted, two, 7, config, parcel).cod_amount, 85000);
+  assert.equal(packagePayload(discounted, two, 8, config, parcel).cod_amount, 105000);
+});
+
 test('rejects parcels beyond the supported single-parcel range', () => {
   assert.throws(() => packagePayload(order, lines, 7, config, { ...parcel, weight: 20000 }), { status: 400 });
+});
+
+test('rounds a COD order to the nearest dong once before allocating parcels', () => {
+  const two = [{ ...lines[0], unit_price: 50000 }, { ...lines[0], product_id: 17, seller_id: 8, unit_price: 50000 }];
+  const fractional = { ...order, total: '125000.75' };
+  const first = packagePayload(fractional, two, 7, config, parcel);
+  const second = packagePayload(fractional, two, 8, config, parcel);
+  assert.equal(first.cod_amount + second.cod_amount, 125001);
 });

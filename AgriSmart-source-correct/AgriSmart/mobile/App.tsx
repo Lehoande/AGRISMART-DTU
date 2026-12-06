@@ -1,3 +1,5 @@
+import { DeliveryMap, type DeliveryOrigin } from './DeliveryMap';
+import { addressAreaError, currentVietnamArea, VietnamAddressFields } from './VietnamAddressFields';
 import { ShipmentTracking, type TrackingDetails } from './ShipmentTracking';
 import { usePushNotifications } from './PushNotifications';
 import { ReturnProgress, returnIssue, type ReturnDetails } from './ReturnDetails';
@@ -11,7 +13,7 @@ import { TraceScanner, type Trace } from './TraceScanner';
 import { useEvent } from 'expo';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   AccessibilityInfo, ActivityIndicator, Alert, Animated, AppState, BackHandler, FlatList, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, Share, Switch,
   StyleSheet, Text, TextInput, View, type TextInputProps,
@@ -51,13 +53,14 @@ type SortOption = (typeof sortOptions)[number]['id'];
 const profileFields = [
   { key: 'name', label: 'Họ và tên', maxLength: 120 },
   { key: 'phone', label: 'Số điện thoại', maxLength: 30 },
-  { key: 'address', label: 'Số nhà, tên đường', maxLength: 5000 },
+  { key: 'address', label: 'Số nhà, tên đường, thôn hoặc ấp', maxLength: 5000 },
   { key: 'ward', label: 'Phường / xã', maxLength: 120 },
   { key: 'district', label: 'Quận / huyện', maxLength: 120 },
   { key: 'province', label: 'Tỉnh / thành phố', maxLength: 120 },
 ] as const;
 type ProfileDraft = Record<(typeof profileFields)[number]['key'], string>;
-type CustomerProfile = { email: string } & { [Field in keyof ProfileDraft]: string | null };
+const contactFields = profileFields.slice(0, 3);
+type CustomerProfile = { email: string; public_id: string } & { [Field in keyof ProfileDraft]: string | null };
 type InboxItem = { id: number; type: string; order_id?: number | null; title: string; message: string; is_read: boolean; created_at: string };
 type InboxResponse = { items: InboxItem[]; unread_count: number };
 type AiAnswer = { text: string; disclaimer?: string };
@@ -75,13 +78,16 @@ type Shipment = TrackingDetails & { seller_name: string; packed_at?: string; car
 type CheckoutDraft = { items: CartItem[]; from: 'cart' | 'product'; key: string; signature: string };
 type BankDetails = { configured: boolean; bank_name: string; bank_bin: string; account_no: string; account_name: string };
 type OrderDetail = Order & {
-  shipping_name: string; shipping_phone: string; shipping_address: string; shipping_fee: number; discount_amount: number; discount_target?: 'items' | 'shipping' | null; points_used?: number; points_discount?: number;
+  delivery_origins?: DeliveryOrigin[];
+  shipping_name: string; shipping_phone: string; shipping_address: string; shipping_provider?: string; shipping_province?: string | null; shipping_fee: number; discount_amount: number; discount_target?: 'items' | 'shipping' | null; points_used?: number; points_discount?: number;
   payment_method: string; payment_status: string; bank_transfer_claimed_at?: string;
+  cancellation_reason?: string | null;
+  cancellation_due_at?: string | null;
   history: { to_status: string; created_at: string }[];
 };
 type AddressDraft = ProfileDraft & { label: string };
 type SavedAddress = AddressDraft & { id: number };
-const addressFields = [{ key: 'label', label: 'Tên địa chỉ', maxLength: 60 }, ...profileFields] as const;
+const addressFields = [{ key: 'label', label: 'Tên địa chỉ', maxLength: 60 }, ...contactFields] as const;
 const emptyAddress: AddressDraft = { label: '', name: '', phone: '', address: '', ward: '', district: '', province: '' };
 type CartItem = { product: Product; quantity: number };
 const isSellerApp = process.env.EXPO_PUBLIC_APP_VARIANT === 'seller';
@@ -257,6 +263,9 @@ export default function App() {
   const preferencesKey = `agrismart.preferences.${session?.user.id ?? 'guest'}`;
   const preferences = storedPreferences?.key === preferencesKey ? storedPreferences.data : defaultPreferences;
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const [chatReadVersion, setChatReadVersion] = useState(0);
+  const onChatRead = useCallback(() => setChatReadVersion(value => value + 1), []);
   const [aiMessages, setAiMessages] = useState<AiMessage[]>([]);
   const [aiDraft, setAiDraft] = useState('');
   const [aiComposerFocus, setAiComposerFocus] = useState(false);
@@ -374,6 +383,23 @@ export default function App() {
       .catch(() => {});
     return () => { active = false; };
   }, [session?.token, screen === 'messages']);
+
+  useEffect(() => {
+    const token = session?.token;
+    if (!token) { setUnreadChat(0); return; }
+    let active = true;
+    let revision = 0;
+    const load = () => {
+      if (AppState.currentState !== 'active') return;
+      const current = ++revision;
+      void request<{ count: number }>('/chat/unread', undefined, token)
+        .then(result => { if (active && current === revision) setUnreadChat(Number(result.count) || 0); }).catch(() => {});
+    };
+    load();
+    const timer = setInterval(load, 10000);
+    const subscription = AppState.addEventListener('change', state => { if (state === 'active') load(); });
+    return () => { active = false; clearInterval(timer); subscription.remove(); };
+  }, [session?.token, chatReadVersion]);
 
   useEffect(() => {
     if (isSellerApp) return;
@@ -773,9 +799,10 @@ export default function App() {
             </Pressable>
           )}
           {isSellerApp && !!session && screen !== 'chat' && (
-            <Pressable accessibilityRole="button" accessibilityLabel="Tin nhắn" style={styles.headerShortcut}
+            <Pressable accessibilityRole="button" accessibilityLabel={unreadChat ? `Tin nhắn, ${unreadChat} chưa đọc` : "Tin nhắn"} style={styles.headerShortcut}
               onPress={() => openChat('seller')}>
               <Image accessible={false} style={styles.headerShortcutIcon} source={require('./assets/messages.png')} />
+              {!!unreadChat && <Text style={styles.headerCount}>{unreadChat > 99 ? '99+' : unreadChat}</Text>}
             </Pressable>
           )}
           {isSellerApp && screen !== 'chat' && (
@@ -798,9 +825,10 @@ export default function App() {
                 <Image accessible={false} style={[styles.headerShortcutIcon, styles.marketHeaderIcon]} source={require('./assets/basket.png')} />
                 {!!cartQuantity && <Text style={styles.headerCount}>{cartQuantity > 99 ? '99+' : cartQuantity}</Text>}
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel="Tin nhắn"
+              <Pressable accessibilityRole="button" accessibilityLabel={unreadChat ? `Tin nhắn, ${unreadChat} chưa đọc` : "Tin nhắn"}
                 onPress={() => openChat('market')} style={[styles.headerShortcut, styles.marketHeaderShortcut]}>
                 <Image accessible={false} style={[styles.headerShortcutIcon, styles.marketHeaderIcon]} source={require('./assets/messages.png')} />
+                {!!unreadChat && <Text style={styles.headerCount}>{unreadChat > 99 ? '99+' : unreadChat}</Text>}
               </Pressable>
             </>
           )}
@@ -914,7 +942,7 @@ export default function App() {
         <BuyerProductPage key={selectedProduct.id} initial={selectedProduct} catalog={products} onOpenProduct={openProduct}
           cart={cart}
           onBack={() => setScreen(productFrom)} onCart={() => setScreen('cart')}
-          onChat={productId => openChat('product', productId)}
+          onChat={productId => openChat('product', Number(selectedProduct.seller_id) === Number(session?.user.id) ? undefined : productId)}
           saved={!!currentSaved?.products.includes(selectedProduct.id)} savedReady={!!currentSaved && !savedBusy}
           onSave={() => void toggleSaved('products', selectedProduct)}
           onStore={product => {
@@ -950,33 +978,21 @@ export default function App() {
           </ScrollView>
         </View>
       ) : screen === 'store' && shop ? (
-        <View style={styles.pageBody}>
-          <MobileSectionHeader title="Gian hàng" onBack={() => {
+        <BuyerStorePage key={shop.id} shopId={shop.id} followed={!!currentSaved?.shops.some(item => item.id === shop.id)}
+          canFollow={!!currentSaved && !savedBusy} onFollow={() => void toggleSaved('shops', shop)}
+          onProduct={openProduct} onChat={productId => openChat('store', Number(shop.id) === Number(session?.user.id) ? undefined : productId)}
+          onBack={() => {
             if (shopFrom === 'product') {
               setSelectedProduct(storeProduct);
               setProductFrom(storeProductFrom);
             }
             setScreen(shopFrom);
           }} />
-          <ScrollView contentContainerStyle={styles.content}>
-            <View style={styles.card}>
-              <Text accessibilityRole="header" style={styles.sectionTitle}>{shop.name}</Text>
-              <Pressable accessibilityRole="button" disabled={!currentSaved || savedBusy} style={styles.filterToggle}
-                onPress={() => void toggleSaved('shops', shop)}>
-                <Text style={styles.link}>{currentSaved?.shops.some(item => item.id === shop.id) ? 'Bỏ theo dõi' : 'Theo dõi gian hàng'}</Text>
-              </Pressable>
-            </View>
-            <Text accessibilityRole="header" style={styles.sectionTitle}>Sản phẩm đang bán</Text>
-            {products.filter(product => product.seller_id === shop.id).map(product =>
-              <ProductCard key={product.id} product={product} onPress={() => openProduct(product)} />)}
-            {!products.some(product => product.seller_id === shop.id) && <Text style={styles.muted}>Gian hàng chưa có sản phẩm đang bán.</Text>}
-          </ScrollView>
-        </View>
       ) : screen === 'trace' ? (
         <TraceScanner historyKey={`agrismart.trace.${session?.user.id ?? 'guest'}`} lookup={code => request<Trace>(`/qr/trace/${encodeURIComponent(code)}`)}
           onBack={() => setScreen(traceFrom)} />
       ) : screen === 'chat' ? (
-        session ? <MobileChat apiUrl={apiUrl} token={session.token} productId={chatProductId} request={request} autoRefresh={isSellerApp || preferences.autoRefreshChat} onBack={() => setScreen(chatFrom)} />
+        session ? <MobileChat apiUrl={apiUrl} token={session.token} productId={chatProductId} request={request} autoRefresh={isSellerApp || preferences.autoRefreshChat} onBack={() => setScreen(chatFrom)} onRead={onChatRead} />
           : <View style={styles.pageBody}>
             <MobileSectionHeader title="Tin nhắn" onBack={() => setScreen(chatFrom)} />
             <View style={styles.content}>
@@ -1022,7 +1038,7 @@ export default function App() {
             }
           }} />
       ) : screen === 'ai' ? (
-        <BuyerAiChat messages={aiMessages} draft={aiDraft} error={aiError} sending={aiSending}
+        <BuyerAiChat unreadChat={unreadChat} onChat={() => { Keyboard.dismiss(); openChat('ai'); }} messages={aiMessages} draft={aiDraft} error={aiError} sending={aiSending}
           showExtras={showExtras} setShowExtras={setShowExtras}
           focusComposer={aiComposerFocus} onComposerFocus={() => setAiComposerFocus(false)}
           products={featuredProducts} onProduct={openProduct} onSettings={() => { Keyboard.dismiss(); setShowExtras(false); setScreen('ai-settings'); }}
@@ -1419,8 +1435,9 @@ function BuyerAiSettings({ messageCount, busy, skills, onSkillsChange, imageShar
   </View>;
 }
 
-function BuyerAiChat({ messages, draft, error, sending, showExtras, setShowExtras, focusComposer, onComposerFocus, products, onProduct, onSettings, attachmentUri, picking, showImagePicker, onSkills, onPick, onRemove, onChange, onSend }: {
+function BuyerAiChat({ messages, draft, error, sending, showExtras, setShowExtras, focusComposer, onComposerFocus, products, onProduct, onSettings, unreadChat, onChat, attachmentUri, picking, showImagePicker, onSkills, onPick, onRemove, onChange, onSend }: {
   onSettings: () => void;
+  unreadChat: number; onChat: () => void;
   showExtras: boolean; setShowExtras: React.Dispatch<React.SetStateAction<boolean>>;
   focusComposer: boolean; onComposerFocus: () => void;
   showImagePicker: boolean; onSkills: (filter: LibraryFilter) => void;
@@ -1442,6 +1459,12 @@ function BuyerAiChat({ messages, draft, error, sending, showExtras, setShowExtra
   return (
     <View style={[styles.pageBody, styles.aiSurface]}>
       <MobileSectionHeader title="AI AgriSmart" icon={require('./assets/account-settings.png')} iconLabel="Cài đặt AI" onIconPress={onSettings} />
+      <View style={{ alignItems: 'flex-end', paddingHorizontal: 14, paddingTop: 8 }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={unreadChat ? `Tin nhắn, ${unreadChat} chưa đọc` : 'Tin nhắn'}
+          style={styles.filterToggle} onPress={onChat}>
+          <Text style={styles.link}>Tin nhắn{unreadChat > 0 ? ` · ${unreadChat > 99 ? '99+' : unreadChat}` : ''}</Text>
+        </Pressable>
+      </View>
       <FlatList ref={list} style={styles.pageBody} data={messages} keyExtractor={message => String(message.id)}
         contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
         onContentSizeChange={() => { if (messages.length) list.current?.scrollToEnd({ animated: true }); }}
@@ -1480,7 +1503,12 @@ function BuyerAiChat({ messages, draft, error, sending, showExtras, setShowExtra
         renderItem={({ item }) => (
           <View style={[styles.aiBubble, item.role === 'user' ? styles.aiUserBubble : styles.aiAssistantBubble]}>
             {!!item.imageUri && <Image accessibilityLabel="Ảnh đã gửi" style={styles.aiBubbleImage} source={{ uri: item.imageUri }} resizeMode="cover" />}
-            {!!item.text && <Text style={styles.aiBubbleText}>{item.text}</Text>}
+            {!!item.text && <Text style={styles.aiBubbleText}>
+              {item.role === 'assistant'
+                ? item.text.split(/(\*\*[^*]+\*\*)/g).map((part, index) =>
+                  index % 2 === 1 ? <Text key={index} style={styles.aiBoldText}>{part.slice(2, -2)}</Text> : part)
+                : item.text}
+            </Text>}
             {!!item.disclaimer && <Text style={styles.muted}>{item.disclaimer}</Text>}
           </View>
         )}
@@ -1632,6 +1660,64 @@ function ProductVideo({ url }: { url: string }) {
     surfaceType="textureView" fullscreenOptions={{ enable: true }} />;
 }
 
+function BuyerStorePage({ shopId, followed, canFollow, onFollow, onProduct, onChat, onBack }: {
+  shopId: number; followed: boolean; canFollow: boolean; onFollow: () => void;
+  onProduct: (product: Product) => void; onChat: (productId: number) => void; onBack: () => void;
+}) {
+  const [store, setStore] = useState<{ name: string; food_safety_verified?: number } | null>(null);
+  const [items, setItems] = useState<Product[]>([]);
+  const [query, setQuery] = useState('');
+  const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      request<{ name: string; food_safety_verified?: number }>(`/public/stores/${shopId}`),
+      request<Product[]>(`/products?sellerId=${shopId}`),
+    ]).then(([profile, products]) => {
+      if (!active) return;
+      setStore(profile);
+      setItems(products);
+    }).catch(reason => { if (active) setError(reason instanceof Error ? reason.message : 'Không tải được gian hàng.'); });
+    return () => { active = false; };
+  }, [shopId, reload]);
+  const normalize = (value: string) => value.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd');
+  const term = normalize(query.trim());
+  const visible = items.filter(product => normalize(product.name).includes(term));
+  return (
+    <View style={styles.pageBody}>
+      <MobileSectionHeader title="Gian hàng" onBack={onBack} />
+      {error ? <View style={styles.content}>
+        <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
+        <Pressable accessibilityRole="button" onPress={() => { setError(''); setReload(value => value + 1); }}>
+          <Text style={styles.link}>Thử lại</Text>
+        </Pressable>
+      </View> : !store ? <ActivityIndicator color="#126447" /> : (
+        <FlatList data={visible} keyExtractor={product => String(product.id)} renderItem={({ item }) => <ProductCard product={item} onPress={() => onProduct(item)} />}
+          contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={<View style={styles.content}>
+            <View style={styles.card}>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>{store.name}</Text>
+              <Text style={styles.muted}>{items.length} sản phẩm</Text>
+              {!!store.food_safety_verified && <Text style={styles.price}>Chứng chỉ ATTP đã xác minh</Text>}
+              <View style={styles.shopActions}>
+                <Pressable accessibilityRole="button" disabled={!canFollow} style={styles.filterToggle} onPress={onFollow}>
+                  <Text style={styles.link}>{followed ? 'Bỏ theo dõi' : 'Theo dõi gian hàng'}</Text>
+                </Pressable>
+                {!!items[0] && <Pressable accessibilityRole="button" style={styles.filterToggle} onPress={() => onChat(items[0].id)}>
+                  <Text style={styles.link}>Chat</Text>
+                </Pressable>}
+              </View>
+            </View>
+            <TextInput accessibilityLabel="Tìm trong gian hàng" placeholder="Tìm trong gian hàng" value={query}
+              onChangeText={setQuery} style={styles.input} />
+          </View>}
+          ListEmptyComponent={<Text style={styles.muted}>{term ? 'Không tìm thấy sản phẩm phù hợp.' : 'Gian hàng chưa có sản phẩm đang bán.'}</Text>} />
+      )}
+    </View>
+  );
+}
+
 function BuyerProductPage({ initial, cart, catalog, onOpenProduct, onAdd, onBack, onCart, onBuy, onChat, saved, savedReady, onSave, onStore }: {
   saved: boolean; savedReady: boolean; onSave: () => void; onStore: (product: Product) => void;
   initial: Product; cart: CartItem[]; catalog: Product[]; onOpenProduct: (product: Product) => void; onAdd: (product: Product, quantity: number) => void;
@@ -1677,7 +1763,7 @@ function BuyerProductPage({ initial, cart, catalog, onOpenProduct, onAdd, onBack
 
   const shown = product ?? initial;
   const photoCount = Number(shown.photo_count) || 0;
-  const videoUrl = shown.video_url;
+  const videoUrl = shown.video_url?.startsWith('/') ? (apiUrl ? apiUrl + shown.video_url.replace(/^\/api(?=\/)/, '') : null) : shown.video_url;
   const showingVideo = Boolean(videoSelected && videoUrl);
   const variant = shown.variants?.find(option => option.id === variantId);
   const selected = variant ? { ...shown, ...variant, variant_parent_id: shown.id } : shown;
@@ -2280,12 +2366,14 @@ function BuyerAddressBook({ token, onBack }: { token: string; onBack: () => void
 
   async function save() {
     if (!draft || operation.current) return;
+    const area = currentVietnamArea(draft);
+    if (!area) { setError(addressAreaError); return; }
     operation.current = true;
     setSaving(true);
     setError('');
     try {
       const item = await request<SavedAddress>(editingId ? `/addresses/${editingId}` : '/addresses',
-        draft, token, editingId ? 'PATCH' : 'POST');
+        { ...draft, ...area }, token, editingId ? 'PATCH' : 'POST');
       setAddresses(current => editingId ? current.map(address => address.id === editingId ? item : address) : [item, ...current]);
       setDraft(null);
     } catch (reason) {
@@ -2327,6 +2415,10 @@ function BuyerAddressBook({ token, onBack }: { token: string; onBack: () => void
                   onChangeText={value => setDraft({ ...draft, [key]: value })} />
               </View>
             ))}
+            <VietnamAddressFields value={draft} disabled={saving} onChange={area => {
+              setError('');
+              setDraft({ ...draft, ...area });
+            }} />
             <Pressable accessibilityRole="button" disabled={saving} style={styles.button} onPress={() => void save()}>
               <Text style={styles.buttonText}>{saving ? 'Đang lưu…' : 'Lưu địa chỉ'}</Text>
             </Pressable>
@@ -2509,10 +2601,12 @@ function BuyerCheckout({ draft, token, name, buyerId, preferredPayment, onBack, 
       setError('Hãy kiểm tra mã giảm giá trước khi dùng điểm.');
       return;
     }
-    const { name: recipient, phone, address, ward, district, province } = shipping;
+    const { name: recipient, phone, address } = shipping;
+    const area = currentVietnamArea(shipping);
+    if (!area) { setError(addressAreaError); return; }
     if (recipient.trim().length < 2 || !/^[+\d][\d\s.-]{7,14}$/.test(phone.trim())
-      || address.trim().length < 5 || !ward.trim() || !province.trim()) {
-      setError('Hãy kiểm tra tên, số điện thoại, số nhà, phường/xã và tỉnh/thành.');
+      || address.trim().length < 5) {
+      setError('Hãy kiểm tra tên, số điện thoại và địa chỉ chi tiết.');
       return;
     }
     submitting.current = true;
@@ -2520,8 +2614,8 @@ function BuyerCheckout({ draft, token, name, buyerId, preferredPayment, onBack, 
     try {
       const order = await request<{ id: number }>('/orders/checkout', {
         shipping_name: recipient.trim(), shipping_phone: phone.trim(), shipping_street_address: address.trim(),
-        shipping_address: [address, ward, district, province].map(value => value.trim()).filter(Boolean).join(', '),
-        shipping_ward: ward.trim(), shipping_district: district.trim(), shipping_province: province.trim(),
+        shipping_address: [address.trim(), area.ward, area.province].join(', '),
+        shipping_ward: area.ward, shipping_district: area.district, shipping_province: area.province,
         payment_method: method, promo_code: promo.trim() || null, points_used: pointsUsed,
         items: draft.items.map(item => ({ product_id: item.product.id, quantity: item.quantity })),
       }, token, 'POST', 20000, { 'Idempotency-Key': draft.key });
@@ -2555,7 +2649,7 @@ function BuyerCheckout({ draft, token, name, buyerId, preferredPayment, onBack, 
                 ))}
               </ScrollView>
             )}
-            {profileFields.map(({ key, label, maxLength }) => (
+            {contactFields.map(({ key, label, maxLength }) => (
               <View key={key} style={styles.filterGroup}>
                 <Text style={styles.muted}>{key === 'name' ? 'Tên người nhận' : label}</Text>
                 <TextInput accessibilityLabel={key === 'name' ? 'Tên người nhận' : label} style={styles.input}
@@ -2564,6 +2658,10 @@ function BuyerCheckout({ draft, token, name, buyerId, preferredPayment, onBack, 
                   onChangeText={value => setShipping({ ...shipping, [key]: value })} />
               </View>
             ))}
+            <VietnamAddressFields value={shipping} disabled={sending} onChange={area => {
+              setError('');
+              setShipping({ ...shipping, ...area });
+            }} />
           </View>
         )}
         <View style={styles.card}>
@@ -2605,6 +2703,7 @@ function BuyerCheckout({ draft, token, name, buyerId, preferredPayment, onBack, 
         </View>}
         <View style={styles.card}>
           <View style={styles.sectionHeading}><Text style={styles.muted}>Tạm tính</Text><Text style={styles.price}>{price.format(subtotal)}</Text></View>
+          <View style={styles.sectionHeading}><Text style={styles.muted}>Đơn vị vận chuyển</Text><Text style={styles.tabText}>GHN</Text></View>
           <View style={styles.sectionHeading}><Text style={styles.muted}>Phí vận chuyển dự kiến</Text><Text style={styles.price}>{price.format(shippingFee)}</Text></View>
           {pointsDiscount > 0 && <View style={styles.sectionHeading}>
             <Text style={styles.muted}>Giảm từ điểm</Text><Text style={styles.price}>−{price.format(pointsDiscount)}</Text>
@@ -2628,6 +2727,9 @@ function BuyerCheckout({ draft, token, name, buyerId, preferredPayment, onBack, 
   );
 }
 
+const cancellationReasons = ['Muốn đổi sản phẩm', 'Không còn nhu cầu', 'Đặt nhầm đơn', 'Lý do khác'] as const;
+const cancellationWindow = 'Yêu cầu hủy đơn có thể mất tối đa 1 ngày làm việc để xử lý.';
+
 function BuyerOrderDetail({ id, token, onBack, onReorder }: { id: number; token: string; onBack: () => void;
   onReorder: (items: OrderDetail['items']) => Promise<void>;
 }) {
@@ -2638,9 +2740,23 @@ function BuyerOrderDetail({ id, token, onBack, onReorder }: { id: number; token:
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [complaintOpen, setComplaintOpen] = useState(false);
+  const [cancellationOpen, setCancellationOpen] = useState(false);
+  const [cancellationChoice, setCancellationChoice] = useState<(typeof cancellationReasons)[number] | ''>('');
+  const [cancellationDetails, setCancellationDetails] = useState('');
+  const cancellationReason = cancellationChoice === 'Lý do khác' ? cancellationDetails.trim() : cancellationChoice;
   const [busy, setBusy] = useState(false);
+  const updatingOrder = useRef(false);
   const [reload, setReload] = useState(0);
   const pendingBankTransfer = order?.payment_method === 'banking' && order.payment_status === 'unpaid' && order.status !== 'cancelled';
+  const trackingActive = !!order && !['completed', 'cancelled'].includes(order.status);
+
+  useEffect(() => {
+    if (!trackingActive) return;
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') setReload(value => value + 1);
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [trackingActive]);
 
   useEffect(() => {
     let active = true;
@@ -2659,15 +2775,18 @@ function BuyerOrderDetail({ id, token, onBack, onReorder }: { id: number; token:
     return () => { active = false; };
   }, [pendingBankTransfer]);
 
-  async function updateOrder(action: 'cancel' | 'claim') {
-    if (busy) return;
+  async function updateOrder(action: 'cancel' | 'claim', reason?: string) {
+    if (updatingOrder.current || (action === 'cancel' && !reason)) return;
+    updatingOrder.current = true;
     setBusy(true);
     setNotice('');
     setError('');
     try {
       if (action === 'cancel') {
-        await request(`/orders/${id}/cancel`, undefined, token, 'PATCH');
-        setNotice('Đã hủy đơn.');
+        const result = await request<{ payment_status: string }>(`/orders/${id}/cancel`, { reason }, token, 'PATCH');
+        setOrder(current => current ? { ...current, status: 'cancelled', payment_status: result.payment_status, cancellation_reason: reason } : current);
+        setCancellationOpen(false);
+        Alert.alert('Đã hủy đơn', cancellationWindow);
       } else {
         const result = await request<{ message: string }>(`/payments/bank/${id}/claim`, {}, token);
         setNotice(result.message);
@@ -2676,6 +2795,7 @@ function BuyerOrderDetail({ id, token, onBack, onReorder }: { id: number; token:
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Không cập nhật được đơn hàng.');
     } finally {
+      updatingOrder.current = false;
       setBusy(false);
     }
   }
@@ -2691,6 +2811,7 @@ function BuyerOrderDetail({ id, token, onBack, onReorder }: { id: number; token:
           <>
             <View style={styles.card}>
               <Text accessibilityRole="header" style={styles.sectionTitle}>{orderStatus[order.status] ?? order.status}</Text>
+              {!!order.cancellation_reason && <Text style={styles.muted}>Lý do hủy · {order.cancellation_reason}</Text>}
               {order.history.map((entry, index) => (
                 <View key={`${entry.created_at}-${index}`} style={styles.detailFact}>
                   <Text style={styles.productName}>{orderStatus[entry.to_status] ?? entry.to_status}</Text>
@@ -2701,7 +2822,7 @@ function BuyerOrderDetail({ id, token, onBack, onReorder }: { id: number; token:
             <View style={styles.card}>
               <Text accessibilityRole="header" style={styles.sectionTitle}>Địa chỉ nhận hàng</Text>
               <Text style={styles.productName}>{order.shipping_name} · {order.shipping_phone}</Text>
-              <Text style={styles.muted}>{order.shipping_address}</Text>
+              <Text selectable style={styles.muted}>{order.shipping_address}</Text>
             </View>
             <View style={styles.card}>
               <Text accessibilityRole="header" style={styles.sectionTitle}>Thanh toán</Text>
@@ -2711,15 +2832,22 @@ function BuyerOrderDetail({ id, token, onBack, onReorder }: { id: number; token:
               {Number(order.discount_amount) > 0 && <Text style={styles.muted}>{order.discount_target === 'shipping' ? 'Giảm phí vận chuyển' : 'Giảm giá'} · {price.format(Number(order.discount_amount))}</Text>}
               <Text style={styles.detailPrice}>{amount}</Text>
               <Text style={styles.muted}>{({ cod: 'Thanh toán khi nhận hàng', banking: 'Chuyển khoản ngân hàng', vnpay: 'VNPay', momo: 'MoMo' } as Record<string, string>)[order.payment_method] ?? order.payment_method} · {
-                ({ paid: 'Đã thanh toán', unpaid: 'Chưa thanh toán', refunded: 'Đã hoàn tiền', failed: 'Thanh toán thất bại' } as Record<string, string>)[order.payment_status] ?? order.payment_status}</Text>
+                ({ paid: order.status === 'cancelled' && order.payment_method !== 'cod' ? 'Chờ hoàn tiền' : 'Đã thanh toán', unpaid: 'Chưa thanh toán', refunded: 'Đã hoàn tiền', failed: 'Thanh toán thất bại' } as Record<string, string>)[order.payment_status] ?? order.payment_status}</Text>
+              {order.status === 'cancelled' && order.payment_method !== 'cod' && order.payment_status === 'paid' && !!order.cancellation_due_at && (
+                <Text style={styles.muted}>Hạn xử lý · {new Date(order.cancellation_due_at).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</Text>
+              )}
             </View>
-            {!!shipments.length && <View style={styles.card}>
+            <View style={styles.card}>
               <View style={styles.sectionHeading}>
-                <Text accessibilityRole="header" style={styles.sectionTitle}>Vận chuyển</Text>
+                <Text accessibilityRole="header" style={styles.sectionTitle}>Hành trình vận chuyển</Text>
                 <Pressable accessibilityRole="button" onPress={() => setReload(value => value + 1)}>
                   <Text style={styles.link}>Tải lại</Text>
                 </Pressable>
               </View>
+              {order.status === 'shipping' && !!order.shipping_address?.trim() &&
+                <DeliveryMap key={order.id} address={order.shipping_address} province={order.shipping_province} origins={order.delivery_origins} />}
+              {!!order.shipping_provider && <Text style={styles.muted}>Đơn vị vận chuyển dự kiến · {order.shipping_provider}</Text>}
+              {!shipments.some(item => item.tracking_number) && <Text style={styles.muted}>Chưa có mã vận đơn.</Text>}
               {shipments.map((item, index) => (
                 <View key={`${item.seller_name}-${index}`} style={styles.detailFact}>
                   <Text style={styles.productName}>{item.seller_name}</Text>
@@ -2728,7 +2856,7 @@ function BuyerOrderDetail({ id, token, onBack, onReorder }: { id: number; token:
                   <ShipmentTracking details={item} textStyle={styles.muted} showHistory />
                 </View>
               ))}
-            </View>}
+            </View>
             {pendingBankTransfer && bank?.configured && (
               <View style={styles.card}>
                 <Text accessibilityRole="header" style={styles.sectionTitle}>Thông tin chuyển khoản</Text>
@@ -2764,13 +2892,36 @@ function BuyerOrderDetail({ id, token, onBack, onReorder }: { id: number; token:
                 <Text style={styles.muted}>Gửi vấn đề và xem phản hồi xử lý.</Text>
               </Pressable>
             )}
-            {order.status === 'pending' && (
-              <Pressable accessibilityRole="button" disabled={busy} onPress={() => Alert.alert('Hủy đơn hàng?',
-                `Bạn muốn hủy đơn #${id}?`, [{ text: 'Quay lại', style: 'cancel' },
-                  { text: 'Hủy đơn', style: 'destructive', onPress: () => void updateOrder('cancel') }])}>
+            {order.status === 'pending' && (cancellationOpen ? (
+              <View style={styles.card}>
+                <FilterOptions label="Lý do hủy đơn" options={cancellationReasons.map(label => ({ id: label, label }))}
+                  selected={cancellationChoice ? [cancellationChoice] : []}
+                  onSelect={reason => { if (!busy) setCancellationChoice(reason); }} />
+                {cancellationChoice === 'Lý do khác' && <TextInput accessibilityLabel="Nhập lý do khác"
+                  placeholder="Nhập lý do khác" value={cancellationDetails} onChangeText={setCancellationDetails}
+                  editable={!busy} maxLength={500} multiline style={styles.input} />}
+                <Text style={styles.muted}>{cancellationWindow}</Text>
+                <Pressable accessibilityRole="button" disabled={busy || !cancellationReason} style={styles.button}
+                  accessibilityState={{ disabled: busy || !cancellationReason }}
+                  onPress={() => Alert.alert('Xác nhận hủy đơn', `Bạn muốn hủy đơn #${id}? ${cancellationWindow}`, [
+                    { text: 'Quay lại', style: 'cancel' },
+                    { text: 'Xác nhận hủy', style: 'destructive', onPress: () => void updateOrder('cancel', cancellationReason) },
+                  ])}>
+                  <Text style={styles.buttonText}>{busy ? 'Đang hủy…' : 'Xác nhận hủy đơn'}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" disabled={busy} onPress={() => setCancellationOpen(false)}>
+                  <Text style={styles.link}>Quay lại</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <Pressable accessibilityRole="button" disabled={busy} onPress={() => {
+                setCancellationChoice('');
+                setCancellationDetails('');
+                setCancellationOpen(true);
+              }}>
                 <Text style={styles.link}>Hủy đơn hàng</Text>
               </Pressable>
-            )}
+            ))}
           </>
         )}
         <Pressable accessibilityRole="button" onPress={() => setReload(value => value + 1)}><Text style={styles.link}>Tải lại trạng thái</Text></Pressable>
@@ -3190,6 +3341,8 @@ function AccountRegistration({ seller, initialEmail, onBack, onLogin, onRegister
   const [phone, setPhone] = useState('');
   const [farmName, setFarmName] = useState('');
   const [farmAddress, setFarmAddress] = useState('');
+  const [farmArea, setFarmArea] = useState({ province: '', ward: '', district: '' });
+  const [banking, setBanking] = useState({ bank_account_name: '', bank_name: '', bank_account_no: '', tax_id: '' });
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState('');
@@ -3202,19 +3355,35 @@ function AccountRegistration({ seller, initialEmail, onBack, onLogin, onRegister
     setError('');
     if (trimmedName.length < 2) return setError('Hãy nhập họ và tên.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) return setError('Email không hợp lệ.');
-    if ((seller || trimmedPhone) && !/^[+\d][\d\s.-]{7,14}$/.test(trimmedPhone)) return setError('Số điện thoại không hợp lệ.');
+    if ((seller || trimmedPhone) && (trimmedPhone.length > 30 || !/^(?:0|\+?84)[35789]\d{8}$/.test(trimmedPhone.replace(/[ .-]/g, '')))) {
+      return setError('Nhập số điện thoại di động Việt Nam đủ 10 chữ số hoặc dùng mã +84.');
+    }
     if (password.length < 8) return setError('Mật khẩu phải có ít nhất 8 ký tự.');
     if (password !== confirmation) return setError('Mật khẩu nhập lại chưa khớp.');
 
     if (seller && farmName.trim().length < 2) return setError('Hãy nhập tên gian hàng.');
     if (seller && farmAddress.trim().length < 5) return setError('Hãy nhập địa chỉ gian hàng đầy đủ.');
+    const area = currentVietnamArea(farmArea);
+    if (seller && !area) return setError(addressAreaError);
+    if (seller && (banking.bank_account_name.trim().length < 2 || banking.bank_name.trim().length < 2)) {
+      return setError('Hãy nhập tên chủ tài khoản và tên ngân hàng.');
+    }
+    if (seller && !/^[A-Za-z0-9]{6,30}$/.test(banking.bank_account_no.replace(/\s+/g, ''))) {
+      return setError('Số tài khoản ngân hàng cần từ 6 đến 30 ký tự chữ hoặc số.');
+    }
+    if (seller && !/^\d{10}(\d{3}|-\d{3})?$/.test(banking.tax_id.trim())) {
+      return setError('Mã số thuế phải gồm 10 hoặc 13 chữ số.');
+    }
 
     setSaving(true);
     try {
       await request(seller ? '/auth/register-seller' : '/auth/register', {
         name: trimmedName, email: trimmedEmail, password,
         ...(trimmedPhone && { phone: trimmedPhone }),
-        ...(seller && { farm_name: farmName.trim(), farm_address: farmAddress.trim() }),
+        ...(seller && area && {
+          farm_name: farmName.trim(), farm_address: [farmAddress.trim(), area.ward, area.province].join(', '),
+          ...banking,
+        }),
       });
       onRegistered(trimmedEmail);
     } catch (reason) {
@@ -3284,10 +3453,23 @@ function AccountRegistration({ seller, initialEmail, onBack, onLogin, onRegister
           </View>
           <View style={styles.loginFieldRow}>
             <Image accessible={false} style={styles.headerShortcutIcon} source={require('./assets/account-location.png')} />
-            <TextInput accessibilityLabel="Địa chỉ gian hàng" placeholder="Địa chỉ gian hàng" placeholderTextColor="#64746a"
+            <TextInput accessibilityLabel="Địa chỉ chi tiết của gian hàng" placeholder="Số nhà, đường, thôn hoặc ấp" placeholderTextColor="#64746a"
               style={[styles.loginField, styles.profileInfo]} value={farmAddress} onChangeText={setFarmAddress}
               maxLength={500} editable={!saving} />
           </View>
+          <VietnamAddressFields value={farmArea} disabled={saving} onChange={setFarmArea} />
+          {([
+            { key: 'bank_account_name', label: 'Tên chủ tài khoản ngân hàng', max: 160 },
+            { key: 'bank_name', label: 'Tên ngân hàng', max: 120 },
+            { key: 'bank_account_no', label: 'Số tài khoản ngân hàng', max: 30 },
+            { key: 'tax_id', label: 'Mã số thuế', max: 14 },
+          ] as const).map(({ key, label, max }) => (
+            <View key={key} style={styles.loginFieldRow}>
+              <TextInput accessibilityLabel={label} placeholder={label} placeholderTextColor="#64746a"
+                style={[styles.loginField, styles.profileInfo]} value={banking[key]} maxLength={max} editable={!saving}
+                onChangeText={value => setBanking(current => ({ ...current, [key]: value }))} />
+            </View>
+          ))}
         </>}
         {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
         <Pressable accessibilityRole="button" disabled={disabled} style={[styles.loginPrimary, disabled && styles.loginPrimaryDisabled]}
@@ -3702,6 +3884,14 @@ function BuyerOrders({ token, name, email, onLogin, onRegister, onSettings, onSe
 }) {
   const [orderView, setOrderView] = useState<OrderShortcut | 'all' | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [publicId, setPublicId] = useState("");
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    void request<CustomerProfile>('/auth/me', undefined, token)
+      .then(profile => { if (active) setPublicId(profile.public_id); }).catch(() => {});
+    return () => { active = false; };
+  }, [token]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -3804,6 +3994,7 @@ function BuyerOrders({ token, name, email, onLogin, onRegister, onSettings, onSe
             <View style={styles.profileInfo}>
               <Text accessibilityRole="header" style={styles.accountHeroName}>{name || 'Khách'}</Text>
               <Text style={styles.accountHeroMeta}>{email || 'Chưa đăng nhập'}</Text>
+              {!!publicId && <Text selectable style={styles.accountHeroMeta}>{publicId}</Text>}
             </View>
             <AccountShortcut icon={require('./assets/account-settings.png')} label="Thiết lập tài khoản" onPress={onSettings} iconOnly />
             <AccountShortcut icon={require('./assets/basket.png')} label="Giỏ hàng" onPress={onCart} iconOnly />
@@ -4146,6 +4337,7 @@ const styles = StyleSheet.create({
   aiAttachment: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 7, backgroundColor: '#fff' },
   aiThumb: { width: 43, height: 43, borderRadius: 7 },
   aiBubbleText: { color: '#19362a', lineHeight: 21, fontSize: 15 },
+  aiBoldText: { fontWeight: '700' },
   aiError: { paddingHorizontal: 16, paddingBottom: 6 },
   aiExtras: { gap: 10, backgroundColor: '#eef5ef', paddingHorizontal: 12, paddingVertical: 16, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#dce8dd' },
   aiExtrasRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -4212,6 +4404,7 @@ const styles = StyleSheet.create({
   placeholderImage: { width: 54, height: 54 },
   productInfo: { padding: 10, gap: 5 },
   productName: { color: '#1c1917', fontWeight: '700', fontSize: 16 },
+  shopActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   headerShortcut: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#eef8ed' },
   headerShortcutIcon: { width: 22, height: 22 },
   headerCount: { position: 'absolute', top: -4, right: -4, minWidth: 18, paddingHorizontal: 3, borderRadius: 9,

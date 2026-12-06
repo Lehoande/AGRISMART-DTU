@@ -5,9 +5,10 @@ const { notifyUser, notifyLowStock } = require('./notificationService');
 const { maximumPoints, earnedPoints, pointValue, getBalance, recordPoints } = require('./loyaltyPoints');
 const { promotionDiscount } = require('./promotionDiscount');
 const { sendMail } = require('./mailer');
+const { nextWorkingDay } = require('./workingDays');
 
-async function getCheckoutReplay(userId, idempotencyKey) {
-  const [[order]] = await pool.query(`SELECT o.id,
+async function getCheckoutReplay(conn, userId, idempotencyKey) {
+  const [[order]] = await conn.query(`SELECT o.id,
     (SELECT COALESCE(SUM(oi.unit_price * oi.quantity),0) FROM order_items oi WHERE oi.order_id=o.id) AS subtotal,
     o.discount_code,o.discount_amount,o.discount_target,o.points_used,o.points_discount,o.shipping_fee,o.total,o.status,o.payment_status
     FROM checkout_idempotency ci JOIN orders o ON o.id=ci.order_id
@@ -40,13 +41,15 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
 
     const [[buyer]] = await conn.query('SELECT id, role FROM users WHERE id = ? FOR UPDATE', [userId]);
     if (!buyer) throw new AppError(404, 'Không tìm thấy tài khoản đặt hàng.');
-    if (points_used && buyer.role !== 'customer') throw new AppError(403, 'Tài khoản này không dùng được điểm.');
+    if (!['customer', 'seller'].includes(buyer.role)) throw new AppError(403, 'Tài khoản này không có quyền đặt mua.');
 
+    // The locked buyer row already serializes checkout for this buyer. Avoid locking
+    // a missing idempotency key, which can gap-lock inserts for other buyers.
     if (idempotencyKey) {
       const [[existing]] = await conn.query(`SELECT order_id FROM checkout_idempotency
-        WHERE user_id=? AND idempotency_key=? FOR UPDATE`, [userId, idempotencyKey]);
+        WHERE user_id=? AND idempotency_key=?`, [userId, idempotencyKey]);
       if (existing?.order_id) {
-        const replay = await getCheckoutReplay(userId, idempotencyKey);
+        const replay = await getCheckoutReplay(conn, userId, idempotencyKey);
         if (!replay) throw new AppError(409, 'Yêu cầu đặt hàng đã được xử lý. Hãy kiểm tra danh sách đơn hàng.');
         if (!items) await conn.query('DELETE FROM cart_items WHERE user_id=?', [userId]);
         await conn.commit();
@@ -69,7 +72,7 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
        WHERE p.id IN (?)
          AND (p.variant_parent_id IS NULL OR EXISTS (SELECT 1 FROM products base WHERE base.id = p.variant_parent_id AND base.is_active = 1))
          AND (p.seller_id IS NULL OR EXISTS (
-         SELECT 1 FROM seller_profiles sp WHERE sp.user_id = p.seller_id AND sp.status = 'approved'
+         SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id = p.seller_id AND sp.status = 'approved'
        )) ORDER BY p.id FOR UPDATE`, [ids]);
     const byId = new Map(products.map((p) => [p.id, p]));
 
@@ -161,7 +164,7 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
   } catch (err) {
     await conn.rollback();
     if (err.code === 'ER_DUP_ENTRY' && idempotencyKey) {
-      const replay = await getCheckoutReplay(userId, idempotencyKey);
+      const replay = await getCheckoutReplay(conn, userId, idempotencyKey);
       if (replay) return replay;
     }
     throw err;
@@ -172,9 +175,9 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
 
 /**
  * Đổi trạng thái đơn. actor = { id, role }.
- * Khách chỉ được huỷ đơn của mình khi còn pending. Huỷ => hoàn kho (+ refunded nếu đã paid).
+ * Khách chỉ được huỷ đơn của mình khi còn pending. Huỷ đơn sẽ hoàn kho.
  */
-async function updateStatus(orderId, newStatus, actor) {
+async function updateStatus(orderId, newStatus, actor, cancellationReason = null) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -199,15 +202,12 @@ async function updateStatus(orderId, newStatus, actor) {
       if (!isOwnPurchaseCancellation) {
         const [[sellerItem]] = await conn.query('SELECT oi.id FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? AND p.seller_id = ? LIMIT 1', [orderId, actor.id]);
         if (!sellerItem) throw new AppError(403, 'Đơn hàng không có sản phẩm của bạn');
-        if (!['confirmed', 'shipping', 'completed', 'cancelled'].includes(newStatus)) {
-          throw new AppError(403, 'Trạng thái không hợp lệ cho người bán');
-        }
-        if (newStatus === 'cancelled' && order.status !== 'pending') {
-          throw new AppError(409, 'Người bán chỉ có thể hủy đơn khi đang chờ xác nhận');
-        }
-        if (newStatus === 'completed' && order.payment_method !== 'cod' && order.payment_status !== 'paid') {
-          throw new AppError(409, 'Chỉ hoàn thành đơn sau khi đã xác nhận thanh toán');
-        }
+        if (!['confirmed', 'shipping'].includes(newStatus)) throw new AppError(403, 'Người bán chỉ được xác nhận và chuyển đơn sang giao hàng');
+        const [[otherShopItem]] = await conn.query(
+          'SELECT oi.id FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? AND NOT (p.seller_id <=> ?) LIMIT 1',
+          [orderId, actor.id],
+        );
+        if (otherShopItem) throw new AppError(409, 'Đơn nhiều gian hàng do AgriSmart cập nhật trạng thái chung.');
         if (['vnpay', 'momo'].includes(order.payment_method) && order.payment_status !== 'paid') throw new AppError(409, 'Chỉ xử lý đơn online sau khi thanh toán thành công');
       }
     }
@@ -229,13 +229,30 @@ async function updateStatus(orderId, newStatus, actor) {
         await conn.query('INSERT INTO inventory_logs (product_id, change_qty, stock_after, reason, user_id) VALUES (?,?,?,?,?)',
           [it.product_id, it.quantity, stockOf.get(it.product_id) + it.quantity, `Hoàn kho do huỷ đơn #${orderId}`, actor.id]);
       }
-      if (paymentStatus === 'paid') paymentStatus = 'refunded';
     }
-    if (newStatus === 'completed' && order.payment_method === 'cod') paymentStatus = 'paid'; // thu tiền khi giao
+    if (newStatus === 'completed' && order.payment_method === 'cod') {
+      const [shipments] = await conn.query(
+        'SELECT seller_id, carrier_status, ghn_cod_expected, ghn_cod_received, ghn_cod_confirmed_at FROM seller_shipments WHERE order_id=? AND ghn_client_code IS NOT NULL FOR UPDATE',
+        [orderId],
+      );
+      if (shipments.length) {
+        const [shops] = await conn.query(
+          'SELECT DISTINCT p.seller_id FROM order_items oi JOIN products p ON p.id=oi.product_id WHERE oi.order_id=?', [orderId],
+        );
+        if (shipments.length !== shops.length || shops.some(shop => !shipments.some(parcel => Number(parcel.seller_id) === Number(shop.seller_id)))
+          || shipments.some(parcel => parcel.carrier_status !== 'delivered' || parcel.ghn_cod_expected == null || parcel.ghn_cod_received == null
+            || Number(parcel.ghn_cod_received) !== Number(parcel.ghn_cod_expected) || !parcel.ghn_cod_confirmed_at)
+          || shipments.reduce((sum, parcel) => sum + Number(parcel.ghn_cod_expected), 0) !== Math.round(Number(order.total))) {
+          throw new AppError(409, 'Cần xác nhận đủ tiền COD của tất cả kiện GHN đã giao trước khi hoàn thành đơn.');
+        }
+      }
+      paymentStatus = 'paid';
+    }
 
     if (newStatus === 'cancelled') {
       await recordPoints(conn, order.user_id, orderId, 'restored', Number(order.points_used));
-    } else if (newStatus === 'completed' && paymentStatus === 'paid' && order.customer_role === 'customer') {
+    } else if (newStatus === 'completed' && paymentStatus === 'paid' && order.order_source !== 'seller_manual'
+      && ['customer', 'seller'].includes(order.customer_role)) {
       const [[{ subtotal }]] = await conn.query(
         'SELECT COALESCE(SUM(unit_price * quantity), 0) AS subtotal FROM order_items WHERE order_id = ?', [orderId],
       );
@@ -245,11 +262,20 @@ async function updateStatus(orderId, newStatus, actor) {
     }
 
     await conn.query('UPDATE orders SET status = ?, payment_status = ? WHERE id = ?', [newStatus, paymentStatus, orderId]);
+    if (newStatus === 'cancelled' && cancellationReason) {
+      await conn.query(
+        'UPDATE orders SET cancellation_reason = ?, cancellation_due_at = ? WHERE id = ?',
+        [cancellationReason, nextWorkingDay(new Date()).toISOString().slice(0, 19).replace('T', ' '), orderId],
+      );
+    }
     await conn.query('INSERT INTO order_status_history (order_id, from_status, to_status, changed_by) VALUES (?,?,?,?)',
       [orderId, order.status, newStatus, actor.id]);
     await notifyUser(conn, order.user_id, {
       type: newStatus === 'cancelled' ? 'order_cancelled' : 'order_status', title: `Đơn #${orderId}: ${STATUS_VI[newStatus]}`,
-      message: `Trạng thái đơn hàng #${orderId} đã chuyển sang "${STATUS_VI[newStatus]}".`, orderId,
+      message: cancellationReason && newStatus === 'cancelled'
+        ? `Đơn hàng #${orderId} đã được hủy. Thời gian xử lý yêu cầu hủy tối đa 1 ngày làm việc.`
+        : `Trạng thái đơn hàng #${orderId} đã chuyển sang "${STATUS_VI[newStatus]}".`,
+      orderId,
     });
     if (newStatus === 'cancelled') {
       const [owners] = await conn.query('SELECT DISTINCT p.seller_id FROM order_items oi JOIN products p ON p.id=oi.product_id WHERE oi.order_id=? AND p.seller_id IS NOT NULL', [orderId]);
@@ -273,7 +299,8 @@ async function updateStatus(orderId, newStatus, actor) {
 
 async function getOrderDetail(orderId) {
   const [[order]] = await pool.query(
-    'SELECT o.*, u.name AS customer_name FROM orders o JOIN users u ON u.id = o.user_id WHERE o.id = ?', [orderId]);
+    `SELECT o.*, DATE_FORMAT(o.cancellation_due_at, '%Y-%m-%dT%H:%i:%sZ') AS cancellation_due_at,
+       u.name AS customer_name FROM orders o JOIN users u ON u.id = o.user_id WHERE o.id = ?`, [orderId]);
   if (!order) throw new AppError(404, 'Không tìm thấy đơn hàng');
   const [items] = await pool.query(
     'SELECT product_id, product_name, unit_price, quantity, unit_price * quantity AS line_total FROM order_items WHERE order_id = ?', [orderId]);

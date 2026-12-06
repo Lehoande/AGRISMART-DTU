@@ -63,8 +63,12 @@ router.patch('/shipping-vouchers/:code', allowRoles('admin'), asyncHandler(async
   res.json({ active: req.body.active });
 }));
 
-router.get('/users', asyncHandler(async (_req, res) => {
-  const [rows] = await pool.query(`SELECT id,name,email,phone,role,created_at FROM users ORDER BY created_at DESC LIMIT 500`);
+router.get('/users', asyncHandler(async (req, res) => {
+  const publicId = typeof req.query.public_id === 'string' ? req.query.public_id.trim().toUpperCase() : '';
+  const [rows] = await pool.query(
+    `SELECT id,public_id,name,email,phone,role,created_at FROM users ${publicId ? 'WHERE public_id = ?' : ''} ORDER BY created_at DESC LIMIT 500`,
+    publicId ? [publicId] : [],
+  );
   res.json(rows);
 }));
 
@@ -73,7 +77,11 @@ router.patch('/users/:id/role', allowRoles('admin'), asyncHandler(async (req, re
   const role = String(req.body.role || '');
   if (!['customer','seller','staff','manager','admin'].includes(role)) throw new AppError(400, 'Vai trò không hợp lệ');
   if (id === Number(req.user.id)) throw new AppError(409, 'Không thể tự đổi vai trò tài khoản đang đăng nhập');
-  const [r] = await pool.query('UPDATE users SET role=? WHERE id=?', [role,id]);
+  if (role === 'seller') {
+    const [[shop]] = await pool.query('SELECT user_id FROM seller_profiles WHERE user_id = ?', [id]);
+    if (!shop) throw new AppError(409, 'Tài khoản cần có hồ sơ gian hàng trước khi được cấp vai trò người bán.');
+  }
+  const [r] = await pool.query('UPDATE users SET role_revision=role_revision+IF(role<>?,1,0), role=? WHERE id=?', [role,role,id]);
   if (!r.affectedRows) throw new AppError(404, 'Không tìm thấy tài khoản');
   res.json({ id, role });
 }));

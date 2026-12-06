@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const pool = require('../db');
-const { auth, allowRoles } = require('../middleware');
+const { auth, allowRoles, BUYER_ROLES, requireApprovedSeller } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
@@ -27,7 +27,7 @@ const checkoutHandler = asyncHandler(async (req, res) => {
   if (!Number.isSafeInteger(pointsUsed) || pointsUsed < 0 || pointsUsed > 2147483647) {
     throw new AppError(400, 'Số điểm sử dụng không hợp lệ.');
   }
-  if (pointsUsed && (req.user.role !== 'customer' || !idempotencyKey)) {
+  if (pointsUsed && (!BUYER_ROLES.includes(req.user.role) || !idempotencyKey)) {
     throw new AppError(400, 'Điểm chỉ dùng được trong đơn mua có mã yêu cầu.');
   }
 
@@ -60,16 +60,25 @@ const checkoutHandler = asyncHandler(async (req, res) => {
   }, idempotencyKey || null);
   res.status(201).json(order);
 });
-router.post('/', checkoutHandler);
-router.post('/checkout', checkoutHandler);
+router.post('/', allowRoles(...BUYER_ROLES), checkoutHandler);
+router.post('/checkout', allowRoles(...BUYER_ROLES), checkoutHandler);
+
+function sellerOrderSummary(order) {
+  const { id, status, payment_method, payment_status, created_at, shipping_name, shipping_phone,
+    shipping_address, shipping_ward, shipping_district, shipping_province, customer_name, items } = order;
+  const total = items.reduce((sum, item) => sum + Number(item.unit_price) * Number(item.quantity), 0);
+  return { id, status, payment_method, payment_status, created_at, shipping_name, shipping_phone,
+    shipping_address, shipping_ward, shipping_district, shipping_province, customer_name, total, items };
+}
 
 // GET /api/orders?status=&limit=&page=  (khách: đơn của mình; staff/manager/admin: tất cả) - giữ dạng mảng + items
 router.get('/', asyncHandler(async (req, res) => {
   const where = [];
   const params = [];
+  const sellerView = req.user.role === 'seller' && req.query.view !== 'buyer';
   if (req.query.view === 'buyer') {
     if (!['customer', 'seller'].includes(req.user.role)) throw new AppError(403, 'Tài khoản này không có quyền xem đơn mua');
-    where.push('o.user_id = ?'); params.push(req.user.id);
+    where.push("o.user_id = ? AND o.order_source <> 'seller_manual'"); params.push(req.user.id);
   } else if (req.user.role === 'seller') {
     where.push('EXISTS (SELECT 1 FROM order_items soi JOIN products sp ON sp.id = soi.product_id WHERE soi.order_id = o.id AND sp.seller_id = ?)');
     params.push(req.user.id);
@@ -85,12 +94,14 @@ router.get('/', asyncHandler(async (req, res) => {
      ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY o.created_at DESC, o.id DESC LIMIT ? OFFSET ?`,
     [...params, limit, offset]);
   if (orders.length) {
+    const ids = orders.map(order => order.id);
     const [items] = await pool.query(
       `SELECT oi.order_id, oi.product_id, oi.product_name, oi.unit_price, oi.quantity, p.image_url
-       FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id IN (?)`, [orders.map((o) => o.id)]);
-    for (const o of orders) o.items = items.filter((i) => i.order_id === o.id).map(({ order_id, ...rest }) => rest);
+       FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id IN (?)
+       ${sellerView ? 'AND p.seller_id = ?' : ''}`, sellerView ? [ids, req.user.id] : [ids]);
+    for (const order of orders) order.items = items.filter(item => item.order_id === order.id).map(({ order_id, ...item }) => item);
   }
-  res.json(orders);
+  res.json(sellerView ? orders.map(sellerOrderSummary) : orders);
 }));
 
 router.get('/:id/shipments', asyncHandler(async (req, res) => {
@@ -110,24 +121,83 @@ router.get('/:id/shipments', asyncHandler(async (req, res) => {
 router.get('/:id', asyncHandler(async (req, res) => {
   const order = await orderService.getOrderDetail(positiveInt(req.params.id, 'id'));
   if (!STAFF.includes(req.user.role) && order.user_id !== req.user.id) {
-    const [[sellerItem]] = req.user.role === 'seller'
-      ? await pool.query('SELECT oi.id FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? AND p.seller_id = ? LIMIT 1', [order.id, req.user.id])
-      : [[null]];
-    if (!sellerItem) throw new AppError(403, 'Không phải đơn hàng của bạn');
+    if (req.user.role !== 'seller') throw new AppError(403, 'Không phải đơn hàng của bạn');
+    const [items] = await pool.query(
+      'SELECT oi.product_id, oi.product_name, oi.unit_price, oi.quantity, oi.unit_price * oi.quantity AS line_total FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? AND p.seller_id = ?',
+      [order.id, req.user.id],
+    );
+    if (!items.length) throw new AppError(403, 'Không phải đơn hàng của bạn');
+    return res.json({ ...sellerOrderSummary({ ...order, items }), history: order.history.map(({ to_status, created_at }) => ({ to_status, created_at })) });
+  }
+  if (Number(order.user_id) === Number(req.user.id) && order.status === 'shipping') {
+    const [deliveryOrigins] = await pool.query(
+      `SELECT DISTINCT sp.user_id AS id, sp.farm_name AS name, TRIM(sp.farm_address) AS address
+       FROM order_items oi JOIN products p ON p.id = oi.product_id
+       JOIN seller_profiles sp ON sp.user_id = p.seller_id
+       WHERE oi.order_id = ? AND NULLIF(TRIM(sp.farm_address), '') IS NOT NULL
+       ORDER BY sp.user_id`, [order.id],
+    );
+    return res.json({ ...order, delivery_origins: deliveryOrigins });
   }
   res.json(order);
 }));
 
 // PATCH /api/orders/:id/status { status }  (staff/manager/admin) - chỉ cho phép chuyển trạng thái hợp lệ
-router.patch('/:id/status', allowRoles(...STAFF, 'seller'), asyncHandler(async (req, res) => {
+router.get('/:id/cod-reconciliation', allowRoles('admin'), asyncHandler(async (req, res) => {
+  const id = positiveInt(req.params.id, 'order_id');
+  const [rows] = await pool.query(
+    `SELECT ss.seller_id, u.name AS seller_name, ss.tracking_number, ss.carrier_status,
+       ss.ghn_cod_expected, ss.ghn_cod_confirmed_at
+     FROM seller_shipments ss JOIN orders o ON o.id=ss.order_id JOIN users u ON u.id=ss.seller_id
+     WHERE o.id=? AND o.payment_method='cod' AND ss.ghn_client_code IS NOT NULL ORDER BY ss.seller_id`, [id],
+  );
+  res.json(rows);
+}));
+
+router.post('/:id/cod-reconciliation/:sellerId', allowRoles('admin'), asyncHandler(async (req, res) => {
+  const id = positiveInt(req.params.id, 'order_id');
+  const sellerId = positiveInt(req.params.sellerId, 'seller_id');
+  const amount = req.body?.amount;
+  if (!Number.isSafeInteger(amount) || amount < 0) throw new AppError(400, 'Số tiền COD phải là số đồng không âm.');
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[order]] = await conn.query('SELECT payment_method, status FROM orders WHERE id=? FOR UPDATE', [id]);
+    if (!order || order.payment_method !== 'cod' || order.status === 'cancelled') throw new AppError(409, 'Đơn COD không đủ điều kiện đối soát.');
+    const [[shipment]] = await conn.query(
+      'SELECT carrier_status, ghn_cod_expected FROM seller_shipments WHERE order_id=? AND seller_id=? AND ghn_client_code IS NOT NULL FOR UPDATE',
+      [id, sellerId],
+    );
+    if (!shipment || shipment.carrier_status !== 'delivered' || shipment.ghn_cod_expected == null || Number(shipment.ghn_cod_expected) !== amount) {
+      throw new AppError(409, 'Kiện cần có trạng thái đã giao từ GHN và số thu hộ khớp với số đã gửi.');
+    }
+    await conn.query(
+      'UPDATE seller_shipments SET ghn_cod_received=?, ghn_cod_confirmed_by=COALESCE(ghn_cod_confirmed_by,?), ghn_cod_confirmed_at=COALESCE(ghn_cod_confirmed_at,UTC_TIMESTAMP()) WHERE order_id=? AND seller_id=?',
+      [amount, req.user.id, id, sellerId],
+    );
+    await conn.commit();
+    res.json({ ok: true });
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    conn.release();
+  }
+}));
+
+router.patch('/:id/status', allowRoles(...STAFF, 'seller'), requireApprovedSeller, asyncHandler(async (req, res) => {
   const { status } = req.body;
   if (!STATUSES.includes(status)) throw new AppError(400, 'Invalid status');
   res.json(await orderService.updateStatus(positiveInt(req.params.id, 'id'), status, req.user));
 }));
 
 // PATCH /api/orders/:id/cancel  (khách huỷ đơn pending của mình)
-router.patch('/:id/cancel', asyncHandler(async (req, res) => {
-  res.json(await orderService.updateStatus(positiveInt(req.params.id, 'id'), 'cancelled', req.user));
+router.patch('/:id/cancel', allowRoles(...BUYER_ROLES), asyncHandler(async (req, res) => {
+  const reason = req.body?.reason;
+  if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 500) {
+    throw new AppError(400, 'Lý do hủy đơn phải có từ 1 đến 500 ký tự.');
+  }
+  res.json(await orderService.updateStatus(positiveInt(req.params.id, 'id'), 'cancelled', req.user, reason?.trim()));
 }));
 
 module.exports = router;

@@ -35,9 +35,17 @@ async function readPackage(db, order, sellerId, config, input) {
     throw new AppError(409, 'Chỉ tạo vận đơn cho đơn đã xác nhận và chưa có mã vận đơn.');
   }
   const [lines] = await db.query(
-    `SELECT oi.product_name, oi.product_id, oi.quantity, p.seller_id FROM order_items oi
+    `SELECT oi.product_name, oi.product_id, oi.quantity, oi.unit_price, p.seller_id FROM order_items oi
      JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id`, [order.id],
   );
+  if (order.payment_method === 'cod' && order.payment_status === 'unpaid' &&
+      lines.some(line => Number(line.seller_id) !== Number(sellerId))) {
+    const [[manual]] = await db.query(
+      'SELECT seller_id FROM seller_shipments WHERE order_id=? AND tracking_number IS NOT NULL AND ghn_client_code IS NULL LIMIT 1',
+      [order.id],
+    );
+    if (manual) throw new AppError(409, 'Đơn COD đã có kiện nhập vận đơn thủ công. Cần đối soát trước khi chia tiền thu hộ GHN.');
+  }
   return packagePayload(order, lines, sellerId, config, input);
 }
 
@@ -99,15 +107,16 @@ router.post('/orders/:id/ghn/create', asyncHandler(async (req, res) => {
     await conn.query(
       `INSERT INTO seller_shipments
        (order_id, seller_id, packed_at, carrier, tracking_number, carrier_status, estimated_delivery_at,
-        carrier_history, ghn_client_code, ghn_pickup_label, ghn_fee)
-       VALUES (?, ?, NOW(), 'GHN', ?, ?, ?, ?, ?, ?, ?)
+        carrier_history, ghn_client_code, ghn_pickup_label, ghn_fee, ghn_cod_expected)
+       VALUES (?, ?, NOW(), 'GHN', ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE packed_at = COALESCE(packed_at, NOW()), carrier = VALUES(carrier),
          tracking_number = VALUES(tracking_number), carrier_status = VALUES(carrier_status),
          carrier_history = VALUES(carrier_history), estimated_delivery_at = VALUES(estimated_delivery_at),
          carrier_status_at = NULL, carrier_synced_at = NULL, carrier_last_attempt_at = NULL, carrier_next_sync_at = NULL,
-         ghn_client_code = VALUES(ghn_client_code), ghn_pickup_label = VALUES(ghn_pickup_label), ghn_fee = VALUES(ghn_fee)`,
+         ghn_client_code = VALUES(ghn_client_code), ghn_pickup_label = VALUES(ghn_pickup_label), ghn_fee = VALUES(ghn_fee),
+         ghn_cod_expected = VALUES(ghn_cod_expected)`,
       [id, sellerId, result.order_code, status, eta, JSON.stringify([{ status, at: new Date().toISOString() }]),
-        payload.client_order_code, shift?.title ?? null, actualFee],
+        payload.client_order_code, shift?.title ?? null, actualFee, payload.cod_amount],
     );
     await conn.commit();
     res.status(201).json({ tracking_number: result.order_code, fee: actualFee });

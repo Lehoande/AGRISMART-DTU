@@ -159,7 +159,10 @@ function SellerAIAssistant() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Không tải được dữ liệu gian hàng"); }
     finally { setLoading(false); }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [load]);
   useEffect(() => { getAiServiceHealth().then((health) => setGeminiConfigured(Boolean(health.geminiConfigured))).catch(() => setGeminiConfigured(false)); }, []);
 
   const selected = products.find((product) => String(product.id) === selectedId) || null;

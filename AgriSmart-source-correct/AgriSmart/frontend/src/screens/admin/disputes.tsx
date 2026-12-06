@@ -26,7 +26,10 @@ export function AdminDisputes() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Không tải được yêu cầu hỗ trợ."); }
     finally { setLoading(false); }
   }
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   const term = query.trim().replace(/^#/, "").toLocaleLowerCase("vi-VN");
   const filtered = rows.filter(row => (status === "all" || (status === "open" ? activeStates.includes(row.status) : row.status === status))
     && [String(row.id), String(row.order_id), row.customer_name, row.product_name].some(value => value?.toLocaleLowerCase("vi-VN").includes(term)));

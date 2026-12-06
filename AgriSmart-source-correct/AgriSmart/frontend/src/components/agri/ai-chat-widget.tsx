@@ -1,6 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { useRouter } from "next/navigation";
+import { ChatAccess } from "@/components/agri/buyer-seller-chat";
+import { apiRequest, getAuthToken } from "@/lib/api-client";
+import { useNav } from "@/lib/nav-store";
 import {
   Bot,
   MessageSquare,
@@ -42,7 +47,52 @@ const SUGGESTIONS = [
 ];
 
 export function AIChatWidget() {
+  const reduceMotion = useReducedMotion();
   const [isOpen, setIsOpen] = useState(false);
+  const [tab, setTab] = useState<"ai" | "inbox">("ai");
+  const [target, setTarget] = useState<{ productId?: number; sellerId?: number }>({});
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [sessionRevision, setSessionRevision] = useState(0);
+  const navigate = useNav(state => state.navigate);
+  const router = useRouter();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let requestId = 0;
+    function refresh() {
+      const token = getAuthToken();
+      const id = ++requestId;
+      if (!token) { setUnreadCount(0); return; }
+      void apiRequest<{ count: number }>("/chat/unread", { signal: controller.signal })
+        .then(result => { if (!controller.signal.aborted && id === requestId && getAuthToken() === token) setUnreadCount(result.count); })
+        .catch(() => {});
+    }
+    function authChanged() {
+      setUnreadCount(0);
+      setSessionRevision(value => value + 1);
+      refresh();
+    }
+    function openInbox(event: Event) {
+      setTarget((event as CustomEvent<{ productId?: number; sellerId?: number }>).detail ?? {});
+      setTab("inbox");
+      setIsOpen(true);
+      refresh();
+    }
+    refresh();
+    const timer = window.setInterval(refresh, 8000);
+    window.addEventListener("agrismart-open-inbox", openInbox);
+    window.addEventListener("agrismart-chat-read", refresh);
+    window.addEventListener("agrismart-auth-updated", authChanged);
+    window.addEventListener("storage", authChanged);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("agrismart-open-inbox", openInbox);
+      window.removeEventListener("agrismart-chat-read", refresh);
+      window.removeEventListener("agrismart-auth-updated", authChanged);
+      window.removeEventListener("storage", authChanged);
+    };
+  }, []);
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -51,14 +101,15 @@ export function AIChatWidget() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      setHasUnread(false);
-      setTimeout(() => {
+    if (isOpen && tab === "ai") {
+      const timer = window.setTimeout(() => {
+        setHasUnread(false);
         scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
         inputRef.current?.focus();
       }, 100);
+      return () => window.clearTimeout(timer);
     }
-  }, [isOpen, messages]);
+  }, [isOpen, messages, tab]);
 
   const handleSend = async (textToSend?: string) => {
     const query = (textToSend || input).trim();
@@ -134,15 +185,16 @@ export function AIChatWidget() {
         {!isOpen && (
           <button
             type="button"
-            onClick={() => setIsOpen(true)}
-            aria-label="Mở khung chat Trợ lý AI"
+            onClick={() => { if (unreadCount) setTab("inbox"); setIsOpen(true); }}
+            aria-label={unreadCount ? `Mở chat AgriSmart, ${unreadCount} tin chưa đọc` : "Mở chat AgriSmart"}
             className="group relative flex size-14 items-center justify-center rounded-full bg-gradient-to-tr from-green-700 via-emerald-600 to-teal-500 text-white shadow-xl shadow-green-900/30 transition-all duration-300 hover:scale-105 hover:shadow-2xl hover:shadow-green-700/40 focus:outline-none focus:ring-4 focus:ring-green-400/40"
           >
-            <div className="absolute inset-0 rounded-full bg-green-400 opacity-20 animate-ping" />
+            <div className="absolute inset-0 rounded-full bg-green-400 opacity-20 motion-safe:animate-ping" />
             <Bot className="size-7 transition-transform group-hover:rotate-12" />
-            {hasUnread && (
+            {unreadCount > 0 && <span className="absolute -right-1 -top-1 grid min-h-5 min-w-5 place-items-center rounded-full border-2 border-white bg-amber-400 px-1 text-[11px] font-bold text-green-950">{unreadCount > 99 ? "99+" : unreadCount}</span>}
+            {!unreadCount && hasUnread && (
               <span className="absolute -top-1 -right-1 flex size-4">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+                <span className="absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75 motion-safe:animate-ping" />
                 <span className="relative inline-flex size-4 rounded-full bg-red-600" />
               </span>
             )}
@@ -154,11 +206,17 @@ export function AIChatWidget() {
       </div>
 
       {/* Chat Window Frame */}
+      <AnimatePresence>
       {isOpen && (
-        <div
+        <motion.div
+          key="agrismart-chat"
           role="dialog"
           aria-label="Khung chat Trợ lý AI"
-          className="fixed bottom-6 right-6 z-50 flex h-[540px] max-h-[calc(100vh-3rem)] w-[400px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-3xl border border-stone-200/80 bg-white shadow-2xl shadow-stone-900/20 animate-in fade-in slide-in-from-bottom-5 duration-200"
+          initial={reduceMotion ? false : { opacity: 0, y: 18, scale: 0.97 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={reduceMotion ? undefined : { opacity: 0, y: 10, scale: 0.98, transition: { duration: 0.14, ease: "easeIn" } }}
+          transition={{ duration: reduceMotion ? 0 : 0.24, ease: "easeOut" }}
+          className={`fixed bottom-4 right-4 z-50 flex h-[560px] max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] origin-bottom-right flex-col overflow-hidden rounded-3xl border border-border bg-card shadow-2xl ${tab === "ai" ? "w-[400px]" : "w-[720px]"}`}
         >
           {/* Header */}
           <div className="flex items-center justify-between bg-gradient-to-r from-emerald-800 via-green-700 to-teal-800 px-4 py-3.5 text-white">
@@ -181,6 +239,7 @@ export function AIChatWidget() {
             <div className="flex items-center gap-1 text-white/80">
               <button
                 type="button"
+                hidden={tab !== "ai"}
                 onClick={resetChat}
                 title="Làm mới đoạn chat"
                 className="rounded-lg p-1.5 transition hover:bg-white/15 hover:text-white"
@@ -198,6 +257,19 @@ export function AIChatWidget() {
             </div>
           </div>
 
+          <div className="flex shrink-0 gap-2 border-b border-border bg-card px-4 py-2">
+            <Button type="button" size="sm" variant={tab === "ai" ? "secondary" : "ghost"} aria-pressed={tab === "ai"} onClick={() => setTab("ai")}>Trợ lý AI</Button>
+            <Button type="button" size="sm" variant={tab === "inbox" ? "secondary" : "ghost"} aria-pressed={tab === "inbox"}
+              onClick={() => { setTarget({}); setTab("inbox"); }}>
+              Tin nhắn {unreadCount > 0 && <span className="rounded-full bg-amber-400 px-1.5 text-xs font-bold text-green-950">{unreadCount > 99 ? "99+" : unreadCount}</span>}
+            </Button>
+          </div>
+          {tab === "inbox" ? (
+            <div className="min-h-0 flex-1 overflow-auto p-3">
+              <ChatAccess key={`${sessionRevision}:${target.productId ?? ""}:${target.sellerId ?? ""}`} {...target} split
+                onLogin={() => { setIsOpen(false); navigate("login"); if (window.location.pathname !== "/") router.push("/"); }} />
+            </div>
+          ) : <>
           {/* Messages Area */}
           <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto bg-stone-50/70 p-4">
             {messages.map((msg) => (
@@ -274,8 +346,10 @@ export function AIChatWidget() {
               <Send className="size-4" />
             </Button>
           </form>
-        </div>
+          </>}
+        </motion.div>
       )}
+      </AnimatePresence>
     </>
   );
 }

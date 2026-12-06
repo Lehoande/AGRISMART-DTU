@@ -128,11 +128,11 @@ router.post('/2fa/verify', [body('challenge_token').isString().notEmpty(), body(
   try { challenge = jwt.verify(req.body.challenge_token, process.env.JWT_SECRET); }
   catch { return res.status(401).json({ message: 'Phiên xác thực đã hết hạn. Hãy đăng nhập lại.' }); }
   if (challenge.purpose !== '2fa-login' || !challenge.sub) return res.status(401).json({ message: 'Phiên xác thực không hợp lệ.' });
-  const [rows] = await pool.query('SELECT id,name,email,role,two_factor_secret,two_factor_enabled FROM users WHERE id=?', [challenge.sub]);
+  const [rows] = await pool.query('SELECT id,name,email,role,role_revision,two_factor_secret,two_factor_enabled FROM users WHERE id=?', [challenge.sub]);
   const user = rows[0];
-  if (!user?.two_factor_enabled || !verifyTotp(decryptSecret(user.two_factor_secret), req.body.code)) return res.status(401).json({ message: 'Mã xác thực không đúng.' });
+  if (!user?.two_factor_enabled || Number(user.role_revision) !== Number(challenge.role_revision ?? 0) || !verifyTotp(decryptSecret(user.two_factor_secret), req.body.code)) return res.status(401).json({ message: 'Mã xác thực không đúng.' });
   const publicUser = { id: user.id, name: user.name, email: user.email, role: user.role };
-  res.json({ token: jwt.sign(publicUser, process.env.JWT_SECRET, { expiresIn: '7d' }), user: publicUser });
+  res.json({ token: jwt.sign({ ...publicUser, role_revision: user.role_revision }, process.env.JWT_SECRET, { expiresIn: '7d' }), user: publicUser });
 }));
 
 module.exports = router;

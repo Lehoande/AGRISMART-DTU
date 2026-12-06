@@ -46,7 +46,7 @@ router.get('/summary', asyncHandler(async (req, res) => {
   const [[rev]] = await pool.query(`SELECT COALESCE(SUM(total),0) AS total_revenue, COUNT(*) AS total_orders FROM orders WHERE status IN ${COUNTED}`);
   const [by_status] = await pool.query('SELECT status, COUNT(*) AS count FROM orders GROUP BY status');
   const [[low]] = await pool.query('SELECT COUNT(*) AS low_stock_products FROM products WHERE is_active = 1 AND stock <= low_stock_threshold');
-  const [[cust]] = await pool.query("SELECT COUNT(*) AS customers FROM users WHERE role = 'customer'");
+  const [[cust]] = await pool.query("SELECT COUNT(*) AS customers FROM users WHERE role IN ('customer','seller')");
   res.json({ ...rev, orders_by_status: by_status, ...low, ...cust });
 }));
 

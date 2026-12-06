@@ -3,41 +3,34 @@
 import { useEffect, useRef, useState, type ComponentProps, type FormEvent } from "react";
 import { ArrowLeft, MessageCircle, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import {
   apiRequest, getAuthToken, getChatConversations, getChatImage, getChatMessages, openProductChat, sendChatMessage,
   type ChatConversation, type ChatMessage,
 } from "@/lib/api-client";
-import { useNav } from "@/lib/nav-store";
 
-export function BuyerSellerChatButton({ productId, children, ...props }: Omit<ComponentProps<typeof Button>, "asChild"> & { productId?: number }) {
-  const [open, setOpen] = useState(false);
-  const navigate = useNav(state => state.navigate);
-  useEffect(() => {
-    const close = () => setOpen(false);
-    window.addEventListener("agrismart-auth-updated", close);
-    return () => window.removeEventListener("agrismart-auth-updated", close);
-  }, []);
-
-  return <Dialog open={open} onOpenChange={setOpen}>
-    <DialogTrigger asChild><Button type="button" {...props}><MessageCircle className="size-4" />{children}</Button></DialogTrigger>
-    <DialogContent className="max-h-[calc(100dvh-1rem)] gap-3 overflow-y-auto sm:max-w-xl">
-      <DialogTitle>Tin nhắn</DialogTitle>
-      <DialogDescription>{productId ? "Trao đổi về sản phẩm với người bán." : "Cuộc trò chuyện giữa người mua và gian hàng."}</DialogDescription>
-      {open && <ChatAccess productId={productId} onLogin={() => { setOpen(false); navigate("login"); }} />}
-    </DialogContent>
-  </Dialog>;
+export function BuyerSellerChatButton({ productId, sellerId, children, ...props }: Omit<ComponentProps<typeof Button>, "asChild"> & {
+  productId?: number; sellerId?: number;
+}) {
+  return (
+    <Button type="button" {...props} onClick={() => {
+      window.dispatchEvent(new CustomEvent("agrismart-open-inbox", { detail: { productId, sellerId } }));
+    }}><MessageCircle className="size-4" />{children}</Button>
+  );
 }
 
-function ChatAccess({ productId, onLogin }: { productId?: number; onLogin: () => void }) {
+export function ChatAccess({ productId, sellerId, onLogin, split }: { productId?: number; sellerId?: number; onLogin: () => void; split?: boolean }) {
   const token = getAuthToken();
+  const [userId, setUserId] = useState<number>();
   const [access, setAccess] = useState<"loading" | "customer" | "seller" | "unsupported" | "login" | "error">(token ? "loading" : "login");
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
-    apiRequest<{ role?: string }>("/auth/me", { signal: controller.signal }).then(({ role }) => {
-      if (!controller.signal.aborted) setAccess(role === "customer" || role === "seller" ? role : "unsupported");
+    apiRequest<{ id: number; role?: string }>("/auth/me", { signal: controller.signal }).then(({ id, role }) => {
+      if (!controller.signal.aborted) {
+        setUserId(Number(id));
+        setAccess(role === "customer" || role === "seller" ? role : "unsupported");
+      }
     }).catch(reason => {
       if (controller.signal.aborted) return;
       setAccess(reason instanceof Error && /invalid or expired token|please log in/i.test(reason.message) ? "login" : "error");
@@ -48,20 +41,15 @@ function ChatAccess({ productId, onLogin }: { productId?: number; onLogin: () =>
   if (access === "loading") return <p role="status" className="text-sm text-stone-600">Đang kiểm tra tài khoản…</p>;
   if (access === "error") return <div className="space-y-2"><p role="alert" className="text-sm text-red-700">Chưa kiểm tra được tài khoản.</p>
     <Button variant="outline" size="sm" onClick={() => { setAccess("loading"); setRetry(value => value + 1); }}>Thử lại</Button></div>;
-  if (access === "seller" && productId) return <div className="space-y-3">
-    <p className="text-sm text-stone-600">Bạn đang dùng tài khoản người bán. Để bắt đầu trò chuyện từ sản phẩm, hãy đăng nhập bằng tài khoản người mua. Bạn vẫn có thể xem và trả lời khách trong Tin nhắn của Seller Center.</p>
-    <div className="flex flex-wrap gap-2"><Button onClick={onLogin}>Đăng nhập tài khoản người mua</Button>
-      <Button asChild variant="outline"><a href="/seller" target="_blank" rel="noopener noreferrer">Mở Seller Center</a></Button></div>
-  </div>;
   if (access === "unsupported") return <p className="text-sm text-stone-600">Tin nhắn dành cho tài khoản người mua và người bán.</p>;
   if (access === "login") return <div className="space-y-3">
         <p className="text-sm text-stone-600">Đăng nhập tài khoản AgriSmart để gửi và xem tin nhắn.</p>
         <Button onClick={onLogin}>Đăng nhập</Button>
       </div>;
-  return <ChatWorkspace productId={productId} />;
+  return <ChatWorkspace productId={sellerId === userId && sellerId !== undefined ? undefined : productId} split={split} />;
 }
 
-function ChatWorkspace({ productId }: { productId?: number }) {
+function ChatWorkspace({ productId, split }: { productId?: number; split?: boolean }) {
   const [threads, setThreads] = useState<ChatConversation[]>([]);
   const [selected, setSelected] = useState<ChatConversation | null>(null);
   const [loading, setLoading] = useState(true);
@@ -76,7 +64,8 @@ function ChatWorkspace({ productId }: { productId?: number }) {
         if (productId) {
           const conversation = await openProductChat(productId, controller.signal);
           if (!controller.signal.aborted) setSelected(conversation);
-        } else {
+        }
+        if (!productId || split) {
           const conversations = await getChatConversations(controller.signal);
           if (!controller.signal.aborted) setThreads(conversations);
         }
@@ -88,9 +77,9 @@ function ChatWorkspace({ productId }: { productId?: number }) {
     }
     void load();
     return () => controller.abort();
-  }, [productId, retry]);
+  }, [productId, retry, split]);
 
-  if (selected) return <ChatThread key={selected.id} thread={selected} onBack={productId ? undefined : () => {
+  if (selected && !split) return <ChatThread key={selected.id} thread={selected} onBack={productId ? undefined : () => {
     setSelected(null);
     setRetry(value => value + 1);
   }} />;
@@ -98,12 +87,20 @@ function ChatWorkspace({ productId }: { productId?: number }) {
   if (error) return <div className="space-y-2"><p role="alert" className="text-sm text-red-700">{error}</p>
     <Button variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Thử lại</Button></div>;
 
-  return <div className="max-h-[55dvh] overflow-auto divide-y divide-stone-200 rounded-lg border">
+  const list = <div className={`max-h-[55dvh] overflow-auto divide-y divide-border rounded-lg border ${split && selected ? "hidden sm:block" : ""}`}>
     {threads.length ? threads.map(thread => <button key={thread.id} type="button" onClick={() => setSelected(thread)}
-      className="block w-full px-4 py-3 text-left hover:bg-green-50">
+      aria-pressed={selected?.id === thread.id}
+      className={`block w-full px-3 py-3 text-left hover:bg-secondary ${selected?.id === thread.id ? "bg-secondary" : ""}`}>
       <strong className="block text-sm">{thread.partner_name}</strong>
       <span className="block truncate text-sm text-stone-500">{thread.last_message || "Chưa có tin nhắn"}</span>
     </button>) : <p className="p-4 text-sm text-stone-500">Bạn chưa có cuộc trò chuyện nào.</p>}
+  </div>;
+  if (!split) return list;
+  return <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+    {list}
+    {selected ? (
+      <ChatThread key={selected.id} thread={selected} onBack={() => setSelected(null)} />
+    ) : <p className="hidden rounded-lg bg-muted p-4 text-sm text-muted-foreground sm:block">Chọn một cuộc trò chuyện.</p>}
   </div>;
 }
 
@@ -120,6 +117,7 @@ function ChatThread({ thread, onBack }: { thread: ChatConversation; onBack?: () 
   const [sending, setSending] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasOlder, setHasOlder] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [retry, setRetry] = useState(0);
   const firstLoad = useRef(true);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -129,6 +127,7 @@ function ChatThread({ thread, onBack }: { thread: ChatConversation; onBack?: () 
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
+    let lastRead = 0;
     async function poll() {
       try {
         const result = await getChatMessages(thread.id, controller.signal);
@@ -138,6 +137,16 @@ function ChatThread({ thread, onBack }: { thread: ChatConversation; onBack?: () 
           setError("");
           setHasOlder(result.has_older);
           firstLoad.current = false;
+          setHasLoaded(true);
+        }
+        const latest = result.messages.at(-1)?.id ?? 0;
+        if (latest > lastRead && document.visibilityState === "visible") {
+          await apiRequest(`/chat/${thread.id}/read`, {
+            method: "POST", body: JSON.stringify({ message_id: latest }), signal: controller.signal,
+          }).then(() => {
+            lastRead = latest;
+            window.dispatchEvent(new Event("agrismart-chat-read"));
+          }).catch(() => {});
         }
       } catch (reason) {
         if (!controller.signal.aborted && firstLoad.current) setError(reason instanceof Error ? reason.message : "Không tải được tin nhắn.");
@@ -148,7 +157,6 @@ function ChatThread({ thread, onBack }: { thread: ChatConversation; onBack?: () 
         }
       }
     }
-    setError("");
     void poll();
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [thread.id, retry]);
@@ -210,7 +218,7 @@ function ChatThread({ thread, onBack }: { thread: ChatConversation; onBack?: () 
       <div ref={end} />
     </div>
     {!!error && <div className="flex items-center gap-2"><p role="alert" className="text-sm text-red-700">{error}</p>
-      {firstLoad.current && <Button type="button" variant="ghost" size="sm" onClick={() => setRetry(value => value + 1)}>Tải lại</Button>}</div>}
+      {!hasLoaded && <Button type="button" variant="ghost" size="sm" onClick={() => { setError(""); setLoading(true); setRetry(value => value + 1); }}>Tải lại</Button>}</div>}
     <form onSubmit={send} className="space-y-2">
       <textarea aria-label="Nội dung tin nhắn" placeholder="Nhập tin nhắn" rows={2} maxLength={2000} value={draft} disabled={sending}
         onChange={event => setDraft(event.target.value)} className="block w-full resize-none rounded-md border bg-white px-3 py-2 text-sm" />

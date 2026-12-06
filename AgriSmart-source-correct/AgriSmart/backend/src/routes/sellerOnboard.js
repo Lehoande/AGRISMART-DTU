@@ -22,14 +22,14 @@ router.post('/', auth(), allowRoles('customer'), asyncHandler(async (req, res) =
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    const [[user]] = await conn.query('SELECT id, name, email, role FROM users WHERE id = ? FOR UPDATE', [req.user.id]);
+    const [[user]] = await conn.query('SELECT id, name, email, role, role_revision FROM users WHERE id = ? FOR UPDATE', [req.user.id]);
     if (!user || user.role !== 'customer') throw new AppError(409, 'Tài khoản này không thể tạo thêm gian hàng');
-    await conn.query("UPDATE users SET role = 'seller' WHERE id = ?", [user.id]);
+    await conn.query("UPDATE users SET role = 'seller', role_revision = role_revision + 1 WHERE id = ?", [user.id]);
     await conn.query(
-      "INSERT INTO seller_profiles(user_id, farm_name, farm_address, citizen_id, citizen_card_date, id_card_front_url, id_card_back_url, bank_account_name, bank_name, bank_account_no, tax_id, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending')",
+      "INSERT INTO seller_profiles(user_id, farm_name, farm_address, citizen_id, citizen_card_date, id_card_front_url, id_card_back_url, bank_account_name, bank_name, bank_account_no, tax_id, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending') ON DUPLICATE KEY UPDATE farm_name=VALUES(farm_name), farm_address=VALUES(farm_address), citizen_id=VALUES(citizen_id), citizen_card_date=VALUES(citizen_card_date), id_card_front_url=VALUES(id_card_front_url), id_card_back_url=VALUES(id_card_back_url), bank_account_name=VALUES(bank_account_name), bank_name=VALUES(bank_name), bank_account_no=VALUES(bank_account_no), tax_id=VALUES(tax_id), status='pending', reviewed_at=NULL, reviewed_by=NULL, review_note=NULL",
       [user.id, farmName, farmAddress, citizenId, citizenCardDate || null, idCardFrontUrl, idCardBackUrl, banking.bankAccountName, banking.bankName, banking.bankAccountNo, banking.taxId]
     );
-    const token = jwt.sign({ id: user.id, name: user.name, email: user.email, role: 'seller' }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    const token = jwt.sign({ id: user.id, name: user.name, email: user.email, role: 'seller', role_revision: Number(user.role_revision) + 1 }, process.env.JWT_SECRET, { expiresIn: '7d' });
     await conn.commit();
     res.status(201).json({ token, user: { id: user.id, name: user.name, email: user.email, role: 'seller' } });
   } catch (error) {

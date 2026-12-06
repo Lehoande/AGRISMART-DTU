@@ -1,4 +1,5 @@
 "use client";
+import { deferEffect } from "@/lib/defer-effect";
 import { useEffect, useState } from "react";
 import { BarChart3, Download, Eye, PackageCheck, ShoppingBag, Wallet } from "lucide-react";
 import {
@@ -56,37 +57,37 @@ export function SellerRevenuePage() {
     return () => { active = false; };
   }, []);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     let active = true;
     setRevError("");
     void getSellerRevenueAnalytics(revPeriod)
       .then((data) => { if (active) setRevData(data); })
       .catch((reason) => { if (active) setRevError(reason instanceof Error ? reason.message : "Không tải được thống kê doanh thu."); });
     return () => { active = false; };
-  }, [revPeriod]);
+  }), [revPeriod]);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     let active = true;
     setVisitError("");
     void getSellerVisitAnalytics(visitPeriod)
       .then((data) => { if (active) setVisitData(data); })
       .catch((reason) => { if (active) setVisitError(reason instanceof Error ? reason.message : "Không tải được thống kê lượt truy cập."); });
     return () => { active = false; };
-  }, [visitPeriod]);
+  }), [visitPeriod]);
   const [days, setDays] = useState(30);
   const [sales, setSales] = useState<Awaited<ReturnType<typeof getSellerSales>>>([]);
   const [traffic, setTraffic] = useState<Awaited<ReturnType<typeof getSellerTraffic>> | null>(null);
   const [reportError, setReportError] = useState("");
   const [payouts, setPayouts] = useState<AdminSellerPayout[]>([]);
   const [payoutError, setPayoutError] = useState("");
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     let active = true;
     setSales([]); setTraffic(null); setReportError("");
     void Promise.all([getSellerSales(days), getSellerTraffic(days)]).then(([rows, metrics]) => {
       if (active) { setSales(rows); setTraffic(metrics); }
     }).catch(reason => { if (active) setReportError(reason instanceof Error ? reason.message : "Không tải được báo cáo."); });
     return () => { active = false; };
-  }, [days]);
+  }), [days]);
   useEffect(() => {
     let active = true;
     void getSellerPayouts().then(rows => { if (active) setPayouts(rows); })
@@ -311,7 +312,10 @@ function SellerVouchers() {
     catch (reason) { setError(reason instanceof Error ? reason.message : "Không tải được mã giảm giá."); }
     finally { setBusy(false); }
   }
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   return <Card className="mb-5 space-y-3 p-5">
     <h2 className="font-bold">Mã giảm giá của gian hàng</h2>
     {!!error && <p role="alert" className="text-sm text-red-700">{error}</p>}

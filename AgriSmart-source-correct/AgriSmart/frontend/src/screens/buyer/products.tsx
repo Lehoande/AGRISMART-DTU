@@ -48,6 +48,7 @@ export function BuyerProductsPage() {
   const [categories, setCategories] = useState<ApiCategory[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [requestVersion, setRequestVersion] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -60,9 +61,13 @@ export function BuyerProductsPage() {
       if (active) setLoadError(error instanceof Error ? error.message : "Không tải được danh mục và sản phẩm.");
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [requestVersion]);
 
-  useEffect(() => { setSearchQuery(initialSearchQuery); }, [initialSearchQuery]);
+  const [previousSearchQuery, setPreviousSearchQuery] = useState(initialSearchQuery);
+  if (previousSearchQuery !== initialSearchQuery) {
+    setPreviousSearchQuery(initialSearchQuery);
+    setSearchQuery(initialSearchQuery);
+  }
 
   const filtered = useMemo(() => {
     let result = [...catalogProducts];
@@ -157,7 +162,7 @@ export function BuyerProductsPage() {
 
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
           {/* Sidebar */}
-          <aside className="bg-white p-5 rounded-2xl border border-stone-200 shadow-sm h-fit space-y-6 hidden lg:block sticky top-32">
+          <aside aria-label="Bộ lọc sản phẩm" tabIndex={0} className="sticky top-32 hidden h-fit max-h-[calc(100dvh-9rem)] space-y-6 overflow-y-auto overscroll-y-contain rounded-2xl border border-stone-200 bg-white p-5 shadow-sm lg:block">
             <div className="flex items-center justify-between pb-3 border-b border-stone-100">
               <h3 className="font-bold text-base flex items-center">
                 <Sliders className="size-4 mr-2 text-green-600" /> Bộ lọc
@@ -306,7 +311,7 @@ export function BuyerProductsPage() {
               </div>
             )}
 
-            {loadError ? <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">Không thể tải dữ liệu sản phẩm: {loadError}</div> : loading ? <div className="rounded-2xl border bg-white p-8 text-center text-sm text-stone-500">Đang tải sản phẩm từ cửa hàng…</div> : filtered.length === 0 ? (
+            {loadError ? <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700"><p>Không thể tải dữ liệu sản phẩm: {loadError}</p><Button type="button" variant="outline" className="mt-3" onClick={() => { setLoadError(""); setLoading(true); setRequestVersion(version => version + 1); }}>Thử lại</Button></div> : loading ? <div className="rounded-2xl border bg-white p-8 text-center text-sm text-stone-500">Đang tải sản phẩm từ cửa hàng…</div> : filtered.length === 0 ? (
               <div className="py-16 text-center text-stone-500 bg-white rounded-2xl border border-stone-200">
                 <LayoutGrid className="size-12 mx-auto text-stone-300 mb-3" />
                 <p className="font-semibold">{catalogProducts.length ? "Không tìm thấy sản phẩm phù hợp" : "Chưa có sản phẩm đang bán"}</p>

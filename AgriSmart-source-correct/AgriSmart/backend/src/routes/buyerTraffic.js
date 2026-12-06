@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const pool = require('../db');
-const { auth, allowRoles } = require('../middleware');
+const { auth, allowRoles, BUYER_ROLES } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
@@ -12,7 +12,7 @@ const targets = Object.freeze({
     source: "SELECT user_id FROM seller_profiles WHERE user_id = ? AND status = 'approved'" },
 });
 
-router.post('/:kind/:id', auth(), allowRoles('customer'), asyncHandler(async (req, res) => {
+router.post('/:kind/:id', auth(), allowRoles(...BUYER_ROLES), asyncHandler(async (req, res) => {
   if (!Object.hasOwn(targets, req.params.kind)) throw new AppError(404, 'Không tìm thấy mục.');
   const { table, column, source } = targets[req.params.kind];
   const id = positiveInt(req.params.id, 'id');

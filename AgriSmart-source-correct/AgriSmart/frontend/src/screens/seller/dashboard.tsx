@@ -54,7 +54,8 @@ export function SellerDashboardPage() {
   };
 
   useEffect(() => {
-    void loadData();
+    const timer = window.setTimeout(() => { void loadData(); }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   if (needsStore) return <SellerLayout><main className="mx-auto max-w-2xl rounded-2xl border bg-white p-6"><h1 className="text-2xl font-bold">Bạn chưa có gian hàng</h1><p className="mt-2 text-sm text-stone-600">Tài khoản hiện tại là tài khoản người mua. Hãy tạo gian hàng để kích hoạt quyền người bán và xem bảng điều khiển.</p><Button className="mt-5" onClick={() => navigate("seller-signup")}>Tạo gian hàng</Button></main></SellerLayout>;

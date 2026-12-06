@@ -51,7 +51,10 @@ export function SellerComplaintsPage() {
     catch (reason) { setError(reason instanceof Error ? reason.message : "Không tải được yêu cầu hỗ trợ."); }
     finally { setLoading(false); }
   };
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   return <SellerLayout>
     <div className="mb-5 flex items-center justify-between gap-3"><h1 className="text-2xl font-bold">Hỗ trợ và đổi trả</h1>
       <Button variant="outline" disabled={loading} onClick={() => void load()}>Tải lại</Button></div>
@@ -148,7 +151,8 @@ export function SellerProfilePage() {
   };
 
   useEffect(() => {
-    void loadProfile();
+    const timer = window.setTimeout(() => { void loadProfile(); }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const initials = (profile?.name || "?").trim().slice(0, 1).toUpperCase();
@@ -345,7 +349,8 @@ function FoodSafetyCertCard() {
   };
 
   useEffect(() => {
-    void loadCert();
+    const timer = window.setTimeout(() => { void loadCert(); }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {

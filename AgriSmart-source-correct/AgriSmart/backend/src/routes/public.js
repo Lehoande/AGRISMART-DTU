@@ -24,7 +24,7 @@ router.post('/store-visits', asyncHandler(async (req, res) => {
   const visitorUserId = optionalUserId(req);
 
   const [[seller]] = await pool.query(
-    "SELECT user_id FROM seller_profiles WHERE user_id = ? AND status = 'approved'",
+    "SELECT sp.user_id FROM seller_profiles sp JOIN users u ON u.id=sp.user_id AND u.role='seller' WHERE sp.user_id = ? AND sp.status = 'approved'",
     [sellerId],
   );
   if (!seller) throw new AppError(404, 'Không tìm thấy gian hàng.');
@@ -47,10 +47,20 @@ router.post('/store-visits', asyncHandler(async (req, res) => {
   res.status(201).json({ ok: true });
 }));
 
+router.get('/stores/:id', asyncHandler(async (req, res) => {
+  const id = positiveInt(req.params.id, 'seller_id');
+  const [[store]] = await pool.query(
+    "SELECT sp.user_id AS id, sp.farm_name AS name, fsc.status = 'verified' AS food_safety_verified FROM seller_profiles sp JOIN users u ON u.id=sp.user_id AND u.role='seller' LEFT JOIN seller_food_safety_certificates fsc ON fsc.seller_id = sp.user_id WHERE sp.user_id = ? AND sp.status = 'approved'",
+    [id],
+  );
+  if (!store) throw new AppError(404, 'Không tìm thấy gian hàng.');
+  res.json(store);
+}));
+
 router.get('/stats', asyncHandler(async (_req, res) => {
-  const [[buyers]] = await pool.query("SELECT COUNT(*) AS total FROM users WHERE role = 'customer'");
-  const [[sellers]] = await pool.query("SELECT COUNT(*) AS total FROM seller_profiles WHERE status = 'approved'");
-  const [[products]] = await pool.query("SELECT COUNT(*) AS total FROM products p WHERE p.is_active = 1 AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp WHERE sp.user_id = p.seller_id AND sp.status = 'approved'))");
+  const [[buyers]] = await pool.query("SELECT COUNT(*) AS total FROM users WHERE role IN ('customer','seller')");
+  const [[sellers]] = await pool.query("SELECT COUNT(*) AS total FROM seller_profiles sp JOIN users u ON u.id=sp.user_id AND u.role='seller' WHERE sp.status = 'approved'");
+  const [[products]] = await pool.query("SELECT COUNT(*) AS total FROM products p WHERE p.is_active = 1 AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id = p.seller_id AND sp.status = 'approved'))");
   const [[reviews]] = await pool.query('SELECT COUNT(*) AS total FROM reviews');
   res.json({ buyers: Number(buyers.total), sellers: Number(sellers.total), products: Number(products.total), reviews: Number(reviews.total) });
 }));
@@ -59,7 +69,7 @@ router.get('/reviews', asyncHandler(async (_req, res) => {
   const [rows] = await pool.query(
     `SELECT r.id, r.rating, r.comment, r.created_at, u.name AS customer_name, p.name AS product_name
      FROM reviews r JOIN users u ON u.id = r.user_id JOIN products p ON p.id = r.product_id
-     WHERE p.is_active = 1 AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp WHERE sp.user_id = p.seller_id AND sp.status = 'approved'))
+     WHERE p.is_active = 1 AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id = p.seller_id AND sp.status = 'approved'))
        AND TRIM(COALESCE(r.comment, '')) <> ''
      ORDER BY r.created_at DESC LIMIT 6`);
   res.json(rows);

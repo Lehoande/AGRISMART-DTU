@@ -1,14 +1,14 @@
 import { launchImageLibraryAsync } from 'expo-image-picker';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, FlatList, Image, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, AppState, BackHandler, FlatList, Image, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 type Conversation = { id: number; partner_name: string; last_message?: string; updated_at: string };
 type Message = { id: number; body: string; created_at: string; outgoing: boolean | number; has_image?: boolean | number };
 type Thread = { conversation: Conversation; messages: Message[]; has_older: boolean };
 type Request = <T>(path: string, payload?: object, token?: string) => Promise<T>;
 
-export function MobileChat({ token, productId, apiUrl, request, autoRefresh, onBack }: {
-  token: string; productId?: number; apiUrl: string; request: Request; autoRefresh: boolean; onBack: () => void;
+export function MobileChat({ token, productId, apiUrl, request, autoRefresh, onBack, onRead }: {
+  token: string; productId?: number; apiUrl: string; request: Request; autoRefresh: boolean; onBack: () => void; onRead: () => void;
 }) {
   const [threads, setThreads] = useState<Conversation[]>([]);
   const [thread, setThread] = useState<Conversation | null>(null);
@@ -54,6 +54,7 @@ export function MobileChat({ token, productId, apiUrl, request, autoRefresh, onB
     setLoading(true);
     setError('');
     let initialLoad = true;
+    let lastRead = 0;
     async function poll() {
       try {
         const result = await request<Thread>(`/chat/${thread?.id}`, undefined, token);
@@ -61,6 +62,14 @@ export function MobileChat({ token, productId, apiUrl, request, autoRefresh, onB
         setMessages(current => mergeMessages(current, result.messages));
         if (initialLoad) setOlder(result.has_older);
         setError('');
+        const latest = result.messages.at(-1)?.id ?? 0;
+        if (latest > lastRead && AppState.currentState === 'active') {
+          try {
+            await request(`/chat/${thread?.id}/read`, { message_id: latest }, token);
+            lastRead = latest;
+            if (active) onRead();
+          } catch {}
+        }
       } catch (reason) {
         if (active) setError(reason instanceof Error ? reason.message : 'Không tải được cuộc trò chuyện.');
       } finally {
@@ -72,8 +81,11 @@ export function MobileChat({ token, productId, apiUrl, request, autoRefresh, onB
       }
     }
     void poll();
-    return () => { active = false; clearTimeout(timer); };
-  }, [autoRefresh, reload, request, thread, token]);
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') setReload(value => value + 1);
+    });
+    return () => { active = false; clearTimeout(timer); subscription.remove(); };
+  }, [autoRefresh, onRead, reload, request, thread, token]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;

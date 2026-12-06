@@ -16,7 +16,7 @@ import { formatPrice, STANDARD_SHIPPING_FEE, FREE_SHIPPING_THRESHOLD, type Produ
 import { useCart } from "@/lib/cart-store";
 import { useNav } from "@/lib/nav-store";
 
-export function ProductCard({ product }: { product: Product }) {
+export function ProductCard({ product, onOpen }: { product: Product; onOpen?: () => void }) {
   const { toast } = useToast();
   const addItem = useCart((s) => s.addItem);
   const navigate = useNav((s) => s.navigate);
@@ -42,7 +42,8 @@ export function ProductCard({ product }: { product: Product }) {
   };
 
   const openDetail = () => {
-    navigate("buyer-product-detail", { productId: product.id });
+    if (onOpen) onOpen();
+    else navigate("buyer-product-detail", { productId: product.id });
   };
 
   return (

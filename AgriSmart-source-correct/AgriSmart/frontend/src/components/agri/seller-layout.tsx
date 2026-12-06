@@ -44,6 +44,7 @@ export function SellerLayout({ children }: { children: React.ReactNode }) {
   const [menuCounts, setMenuCounts] = useState<Partial<Record<PageId, number>>>({});
   const [accountProfile, setAccountProfile] = useState<UserProfile | null>(null);
   const [sellerIdentity, setSellerIdentity] = useState<{ farm_name: string; status: string } | null>(null);
+  const [sellerStatusLoaded, setSellerStatusLoaded] = useState(false);
   const navigate = useNav((s) => s.navigate);
   const currentPage = useNav((s) => s.currentPage);
 
@@ -58,6 +59,7 @@ export function SellerLayout({ children }: { children: React.ReactNode }) {
       });
       if (profile.status === "fulfilled") setAccountProfile(profile.value);
       if (summary.status === "fulfilled") setSellerIdentity(summary.value.seller);
+      setSellerStatusLoaded(true);
     });
     return () => { active = false; };
   }, []);
@@ -258,7 +260,21 @@ export function SellerLayout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="p-4 lg:p-6 pb-20 lg:pb-6">{children}</main>
+        <main className="p-4 lg:p-6 pb-20 lg:pb-6">
+          {["seller-add-product", "seller-products", "seller-batches", "seller-orders", "seller-complaints"].includes(currentPage)
+            && sellerIdentity?.status !== "approved" ? (
+              <div className="rounded-xl border bg-white p-5" role="status">
+                {!sellerStatusLoaded ? "Đang kiểm tra hồ sơ gian hàng…" : (
+                  <>
+                    <p>Gian hàng cần được duyệt trước khi quản lý bán hàng.</p>
+                    <button type="button" className="mt-2 font-semibold text-green-800 hover:underline" onClick={() => navigate("seller-profile")}>
+                      Xem hồ sơ người bán
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : children}
+        </main>
       </div>
     </div>
   );

@@ -2,7 +2,6 @@
 import { useEffect, useState } from "react";
 import {
   Plus,
-  Brain,
   Sparkles,
   AlertTriangle,
   CheckCircle2,
@@ -28,9 +27,8 @@ import {
 import { SellerLayout } from "@/components/agri/seller-layout";
 import { useToast } from "@/hooks/use-toast";
 import { useNav } from "@/lib/nav-store";
-import { analyzeProductWithAi, createProduct, getApiCategories, uploadSellerProductVideo, type ApiCategory } from "@/lib/api-client";
+import { createProduct, getApiCategories, uploadSellerProductVideo, type ApiCategory } from "@/lib/api-client";
 
-type ProductAnalysis = { engine: string; suggested_category: string; warnings: string[]; disclaimer: string };
 type UploadedPhoto = { id: string; name: string; dataUrl: string };
 type UploadedVideo = { name: string; size: number; dataUrl: string };
 
@@ -68,7 +66,14 @@ function fileToJpegDataUrl(file: File): Promise<string> {
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL("image/jpeg", 0.85));
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+        if (!dataUrl.startsWith("data:image/jpeg;base64,")) {
+          reject(new Error("Không thể chuyển ảnh sang định dạng JPEG."));
+          return;
+        }
+        resolve(dataUrl);
+      } catch {
+        reject(new Error(`Không thể xử lý ảnh "${file.name}".`));
       } finally {
         URL.revokeObjectURL(objectUrl);
       }
@@ -125,8 +130,8 @@ export function SellerAddProductPage() {
   const [videoFile, setVideoFile] = useState<UploadedVideo | null>(null);
   const [mediaError, setMediaError] = useState("");
   const [isSaving, setIsSaving] = useState(false);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [analysis, setAnalysis] = useState<ProductAnalysis | null>(null);
+  const [savedProductId, setSavedProductId] = useState<number | null>(null);
+
 
   useEffect(() => { getApiCategories().then(setCategories).catch(() => setCategories([])); }, []);
 
@@ -179,29 +184,19 @@ export function SellerAddProductPage() {
     }
   };
 
-  const analyzeProduct = async () => {
-    setIsAnalyzing(true);
-    try {
-      const result = await analyzeProductWithAi({
-        name: form.name, category: "", description: form.desc, origin: form.origin,
-        certification: form.quality, harvest_date: form.harvestDate,
-        stock: form.quantity ? Number(form.quantity) : 0, storage_condition: form.storage, image_url: form.image,
-      });
-      setAnalysis(result);
-    } catch (error) {
-      toast({ title: "Trợ lý sản phẩm chưa phản hồi", description: error instanceof Error ? error.message : "Vui lòng thử lại.", variant: "destructive" });
-    } finally { setIsAnalyzing(false); }
-  };
-
-  const applySuggestedCategory = () => {
-    if (!analysis) return;
-    const category = analysis.suggested_category === "Trái cây" ? "traicay"
-      : analysis.suggested_category === "Rau củ" ? "raucu" : "nongsan";
-    setForm((previous) => ({ ...previous, category }));
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savedProductId !== null && videoFile) {
+      setIsSaving(true);
+      try {
+        await uploadSellerProductVideo(savedProductId, videoFile.dataUrl);
+        toast({ title: "Đã tải video lên sản phẩm" });
+        navigate("seller-products");
+      } catch (error) {
+        toast({ title: "Sản phẩm đã lưu, tải video thất bại", description: error instanceof Error ? error.message : "Bạn có thể thử tải lại video.", variant: "destructive" });
+      } finally { setIsSaving(false); }
+      return;
+    }
     if (photos.length < 2) {
       setMediaError("Vui lòng tải lên tối thiểu 2 hình ảnh sản phẩm (tối đa 4 ảnh) trước khi đăng.");
       toast({ title: "Thiếu hình ảnh sản phẩm", description: "Cần tối thiểu 2 hình ảnh để đăng sản phẩm.", variant: "destructive" });
@@ -216,12 +211,18 @@ export function SellerAddProductPage() {
         category_id: categoryId, name: form.name.trim(), description: form.desc.trim(),
         price: Number(form.price), unit: form.unit, stock: Number(form.quantity), origin: form.origin.trim(),
         image_url: form.image.trim(), video_url: videoFile ? null : (form.video.trim() || null),
-        photos: photos.map((p) => p.dataUrl),
+        photos: photos.map(({ dataUrl }) => ({ mimeType: "image/jpeg", data: dataUrl.split(",", 2)[1] })),
         traceability_code: form.batchId.trim(), certification: form.quality.trim() || null,
         region: form.region.trim(), harvest_date: form.harvestDate, storage_condition: form.storage.trim(),
       });
       if (videoFile) {
-        await uploadSellerProductVideo(created.id, videoFile.dataUrl);
+        try {
+          await uploadSellerProductVideo(created.id, videoFile.dataUrl);
+        } catch (error) {
+          setSavedProductId(created.id);
+          toast({ title: "Sản phẩm đã lưu, tải video thất bại", description: error instanceof Error ? error.message : "Bạn có thể thử tải lại video.", variant: "destructive" });
+          return;
+        }
       }
       toast({ title: "Đã lưu sản phẩm", description: "Sản phẩm cùng thư viện ảnh/video đã được lưu." });
       navigate("seller-products");
@@ -236,11 +237,17 @@ export function SellerAddProductPage() {
         <div className="mb-6">
           <h1 className="text-2xl font-bold mb-1">Đăng bán nông sản</h1>
           <p className="text-sm text-stone-500">
-            Nhờ trợ lý rà soát thông tin và gợi ý danh mục trước khi gửi sản phẩm.
+            Nhập thông tin và thêm ảnh sản phẩm trước khi lưu.
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {savedProductId !== null ? <section className="space-y-4 rounded-xl border bg-white p-5">
+          <p role="status">Sản phẩm đã lưu. Bạn có thể thử tải lại video hoặc quay về danh sách sản phẩm.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" disabled={isSaving} onClick={event => void handleSubmit(event)}>{isSaving ? "Đang tải video…" : "Thử tải lại video"}</Button>
+            <Button type="button" variant="outline" disabled={isSaving} onClick={() => navigate("seller-products")}>Về danh sách sản phẩm</Button>
+          </div>
+        </section> : <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
             {/* Thông tin cơ bản */}
             <Card className="p-5">
@@ -435,26 +442,6 @@ export function SellerAddProductPage() {
                 </div>
               </div>
 
-              {/* AI Analysis Box - đặc biệt */}
-              <div className="bg-gradient-to-br from-purple-50 to-purple-100 border border-purple-200 rounded-2xl p-4">
-                <div className="flex items-center gap-2 mb-3">
-                  <div className="size-10 rounded-xl bg-purple-600 flex items-center justify-center">
-                    <Brain className="size-5 text-white" />
-                  </div>
-                  <div>
-                    <div className="font-bold text-sm text-purple-700">Trợ lý thông tin sản phẩm</div>
-                    <div className="text-xs text-stone-600">Gợi ý danh mục và rà soát thông tin còn thiếu</div>
-                  </div>
-                </div>
-                <Button type="button" size="sm" variant="outline" disabled={isAnalyzing} onClick={() => void analyzeProduct()}>
-                  <Sparkles className="mr-2 size-4"/>{isAnalyzing ? "Đang rà soát…" : "Rà soát & gợi ý danh mục"}
-                </Button>
-                {analysis && <div className="mt-3 space-y-2 rounded-xl bg-white/80 p-3 text-xs text-stone-700">
-                  <div className="flex flex-wrap items-center gap-2"><span>Danh mục gợi ý: <b>{analysis.suggested_category}</b></span><Button type="button" size="sm" variant="ghost" className="h-7" onClick={applySuggestedCategory}>Dùng danh mục</Button></div>
-                  {analysis.warnings.length ? <ul className="list-disc space-y-1 pl-4">{analysis.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul> : <p>Thông tin cơ bản đã đầy đủ để chuyển sang bước kiểm duyệt.</p>}
-                  <p className="text-[11px] text-stone-500">{analysis.engine.startsWith("gemini:") ? "Được Gemini rà soát" : "Kiểm tra dự phòng theo quy tắc"}. {analysis.disclaimer}</p>
-                </div>}
-              </div>
             </Card>
 
             <div className="flex gap-2">
@@ -496,7 +483,7 @@ export function SellerAddProductPage() {
               </div>
             </Card>
           </div>
-        </form>
+        </form>}
       </div>
     </SellerLayout>
   );

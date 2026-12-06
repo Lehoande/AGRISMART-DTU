@@ -1,5 +1,5 @@
 /* npm run seed:demo - tài khoản staff/manager, 50 khách test tải, sản phẩm "hàng hiếm", lô QR. Chạy lại được. */
-require('dotenv').config();
+require('dotenv').config({ path: ['.env.local', '.env'] });
 const bcrypt = require('bcryptjs');
 const pool = require('./db');
 

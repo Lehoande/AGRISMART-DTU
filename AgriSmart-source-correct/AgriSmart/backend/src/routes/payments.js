@@ -1,12 +1,13 @@
 const router = require('express').Router();
 const crypto = require('crypto');
-const { auth, allowRoles } = require('../middleware');
+const { auth, allowRoles, BUYER_ROLES } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
 const pool = require('../db');
 const paymentService = require('../services/paymentService');
 const { notifyUser } = require('../services/notificationService');
+const { bankPaymentStatus } = require('../services/bankPaymentStatus');
 
 const frontendUrl = () => String(process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
 const digitsOnly = (value) => String(value || '').replace(/\D/g, '');
@@ -67,28 +68,31 @@ router.post('/sepay/webhook', asyncHandler(async (req, res) => {
       eventStatus = 'account_mismatch';
     } else if (!orderId || !Number.isSafeInteger(orderId)) {
       eventStatus = 'unmatched_reference';
-    } else if (!Number.isFinite(amount) || amount <= 0) {
+    } else if (!Number.isSafeInteger(amount) || amount <= 0) {
       eventStatus = 'invalid_amount';
     } else {
-      [[matchedOrder]] = await conn.query(`SELECT id,user_id,status,payment_method,payment_status,total,
+      [[matchedOrder]] = await conn.query(`SELECT id,user_id,status,payment_method,payment_status,payment_ref,total,
         (created_at <= DATE_SUB(NOW(), INTERVAL 5 MINUTE)) AS payment_expired
         FROM orders WHERE id = ? FOR UPDATE`, [orderId]);
-      if (!matchedOrder || matchedOrder.payment_method !== 'banking') {
-        eventStatus = 'unmatched_reference';
-      } else if (matchedOrder.payment_status === 'paid') {
-        eventStatus = 'already_paid';
-      } else if (matchedOrder.status === 'cancelled' || Number(matchedOrder.payment_expired)) {
-        eventStatus = 'late_payment';
-      } else if (Math.round(amount) !== Math.round(Number(matchedOrder.total))) {
-        eventStatus = 'amount_mismatch';
-      } else {
+      const [[original]] = await conn.query(
+        "SELECT order_id FROM bank_receipt_references WHERE provider='sepay' AND transaction_reference=?",
+        [transactionRef],
+      );
+      eventStatus = original ? 'duplicate_reference' : bankPaymentStatus(matchedOrder, amount, transactionRef);
+      if (eventStatus === 'paid') {
+        const [receipt] = await conn.query(
+          "INSERT IGNORE INTO bank_receipt_references(provider,transaction_reference,order_id) VALUES ('sepay',?,?)",
+          [transactionRef, matchedOrder.id],
+        );
+        if (!receipt.affectedRows) eventStatus = 'duplicate_reference';
+      }
+      if (eventStatus === 'paid') {
         const paymentRef = `SEPAY-${transactionRef}`.slice(0, 60);
         await conn.query("UPDATE orders SET payment_status='paid',payment_ref=? WHERE id=?", [paymentRef, matchedOrder.id]);
         await notifyUser(conn, matchedOrder.user_id, {
           type: 'payment', title: `Đã nhận thanh toán đơn #${matchedOrder.id}`,
           message: 'SePay đã xác nhận tiền vào đúng số tiền của đơn hàng.', orderId: matchedOrder.id,
         });
-        eventStatus = 'paid';
       }
     }
 
@@ -116,7 +120,7 @@ router.get('/bank-config', (req, res) => {
   res.json({ ...config, configured: Boolean(config.bank_name && config.bank_bin && config.account_no && config.account_name) });
 });
 
-router.post('/bank/:orderId/claim', auth(), asyncHandler(async (req, res) => {
+router.post('/bank/:orderId/claim', auth(), allowRoles(...BUYER_ROLES), asyncHandler(async (req, res) => {
   const orderId = positiveInt(req.params.orderId, 'orderId');
   const conn = await pool.getConnection();
   try {
@@ -167,7 +171,7 @@ router.patch('/bank/:orderId/confirm', auth(), allowRoles('staff', 'manager', 'a
   }
 }));
 
-router.post('/create/:orderId', auth(), asyncHandler(async (req, res) => {
+router.post('/create/:orderId', auth(), allowRoles(...BUYER_ROLES), asyncHandler(async (req, res) => {
   const provider = String(req.body.provider || '').toLowerCase();
   if (!['vnpay', 'momo'].includes(provider)) throw new AppError(400, 'Cổng thanh toán không hợp lệ');
   const result = await paymentService.createPayment(positiveInt(req.params.orderId, 'orderId'), req.user, provider, req.ip);

@@ -144,7 +144,7 @@ router.post('/complete', run(async (req, res) => {
     }
     if (flow.status === 'failed') throw new AppError(401, 'Xác thực bị hủy hoặc tài khoản chưa chia sẻ địa chỉ email.');
     [[account]] = await conn.query(
-      'SELECT u.id,u.name,u.email,u.role,u.two_factor_enabled FROM users u JOIN social_identities s ON s.user_id=u.id WHERE s.provider=? AND s.subject=? FOR UPDATE',
+      'SELECT u.id,u.name,u.email,u.role,u.role_revision,u.two_factor_enabled FROM users u JOIN social_identities s ON s.user_id=u.id WHERE s.provider=? AND s.subject=? FOR UPDATE',
       [flow.provider, flow.subject],
     );
     if (!account) {
@@ -156,7 +156,7 @@ router.post('/complete', run(async (req, res) => {
       await conn.query('INSERT INTO social_identities (provider,subject,user_id) VALUES (?,?,?)', [flow.provider, flow.subject, user.insertId]);
       account = { id: user.insertId, name: flow.name, email: flow.email, role: 'customer' };
     }
-    if (account.role !== 'customer') throw new AppError(403, 'Phương thức này dành cho tài khoản người mua.');
+    if (!['customer', 'seller'].includes(account.role)) throw new AppError(403, 'Phương thức này dành cho người mua và người bán.');
     await conn.query('DELETE FROM social_login_flows WHERE state=?', [state]);
     await conn.commit();
   } catch (error) {
@@ -168,11 +168,11 @@ router.post('/complete', run(async (req, res) => {
   }
   if (account.two_factor_enabled) {
     return res.json({ requires_two_factor: true,
-      challenge_token: jwt.sign({ sub: account.id, purpose: '2fa-login' }, process.env.JWT_SECRET, { expiresIn: '5m' }) });
+      challenge_token: jwt.sign({ sub: account.id, purpose: '2fa-login', role_revision: account.role_revision ?? 0 }, process.env.JWT_SECRET, { expiresIn: '5m' }) });
   }
   const { id, name, email, role } = account;
   const user = { id, name, email, role };
-  res.json({ token: jwt.sign(user, process.env.JWT_SECRET, { expiresIn: '7d' }), user });
+  res.json({ token: jwt.sign({ ...user, role_revision: account.role_revision ?? 0 }, process.env.JWT_SECRET, { expiresIn: '7d' }), user });
 }));
 
 module.exports = router;

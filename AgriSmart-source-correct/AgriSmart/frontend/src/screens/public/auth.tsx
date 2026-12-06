@@ -1,4 +1,5 @@
 "use client";
+import { deferEffect } from "@/lib/defer-effect";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import {
@@ -63,11 +64,12 @@ export function LoginPage() {
         setLoginError("Vai trò tài khoản chưa được hỗ trợ.");
         return;
       }
-      if (result.user.role === "customer" && window.location.pathname === "/seller") {
+      const sellerPortal = /^\/seller\/?$/.test(window.location.pathname);
+      if (result.user.role === "customer" && sellerPortal) {
         window.location.assign("/?view=buyer");
         return;
       }
-      navigate(result.user.role === "customer" ? "buyer-home" : "seller-dashboard");
+      navigate(sellerPortal ? "seller-dashboard" : "buyer-home");
     } catch (error) {
       setLoginError(error instanceof Error ? error.message : "Đăng nhập thất bại. Vui lòng thử lại.");
     } finally {
@@ -397,7 +399,7 @@ export function SellerSignupPage() {
   const filteredFarmSuggestions = farmName.trim()
     ? farmNameSuggestions.filter(({ name }) => name.toLocaleLowerCase("vi").includes(farmName.trim().toLocaleLowerCase("vi")))
     : farmNameSuggestions;
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     const timer = window.setTimeout(() => setIsExistingCustomer(Boolean(getAuthToken())), 0);
     const rawDraft = typeof window !== "undefined" ? window.sessionStorage.getItem("agrismart_seller_signup_draft") : null;
     if (rawDraft) {
@@ -415,7 +417,7 @@ export function SellerSignupPage() {
       } catch {}
     }
     return () => window.clearTimeout(timer);
-  }, []);
+  }), []);
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>, side: "front" | "back") => {
     const file = e.target.files?.[0];
@@ -438,6 +440,11 @@ export function SellerSignupPage() {
     event.preventDefault();
     setSignupError("");
     const data = new FormData(event.currentTarget);
+    const phone = String(data.get("phone") || "").trim();
+    if (!validSignupPhone(phone)) {
+      setSignupError(signupPhoneError);
+      return;
+    }
     const password = String(data.get("password") || "");
     const confirmPassword = String(data.get("confirmPassword") || "");
     if (!isExistingCustomer && password.length < 8) { setSignupError("Mật khẩu cần có ít nhất 8 ký tự."); return; }
@@ -471,7 +478,7 @@ export function SellerSignupPage() {
       return;
     }
     const draft = {
-      name: String(data.get("name") || "").trim(), phone: String(data.get("phone") || "").trim(),
+      name: String(data.get("name") || "").trim(), phone,
       email: String(data.get("email") || "").trim(), farm_name: String(data.get("farm_name") || "").trim(),
       farm_address: [farmLocation.ward, farmLocation.district, farmLocation.province].filter(Boolean).join(", "),
       citizen_id: citizenId.trim(),
@@ -786,14 +793,14 @@ export function SellerAgreementPage() {
   const [hasBuyerSession, setHasBuyerSession] = useState(false);
   const [sellerDraft, setSellerDraft] = useState<Record<string, any> | null>(null);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     const timer = window.setTimeout(() => setHasBuyerSession(Boolean(getAuthToken())), 0);
     const raw = typeof window !== "undefined" ? window.sessionStorage.getItem("agrismart_seller_signup_draft") : null;
     if (raw) {
       try { setSellerDraft(JSON.parse(raw)); } catch {}
     }
     return () => window.clearTimeout(timer);
-  }, []);
+  }), []);
 
   const cancelSellerSignup = () => {
     window.sessionStorage.removeItem("agrismart_seller_signup_draft");
@@ -952,6 +959,12 @@ export function SellerAgreementPage() {
 // ============================================
 // BUYER SIGNUP
 // ============================================
+const signupPhoneError = "Nhập số điện thoại di động Việt Nam đủ 10 chữ số hoặc dùng mã +84.";
+
+function validSignupPhone(value: string) {
+  return value.length <= 30 && /^(?:0|\+?84)[35789]\d{8}$/.test(value.trim().replace(/[ .-]/g, ""));
+}
+
 export function BuyerSignupPage() {
   const navigate = useNav((s) => s.navigate);
   const [signup, setSignup] = useState({ name: "", phone: "", email: "", password: "", confirmPassword: "" });
@@ -960,6 +973,10 @@ export function BuyerSignupPage() {
   const continueSignup = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSignupError("");
+    if (!validSignupPhone(signup.phone)) {
+      setSignupError(signupPhoneError);
+      return;
+    }
     if (signup.password.length < 8) {
       setSignupError("Mật khẩu cần có ít nhất 8 ký tự.");
       return;
@@ -1054,14 +1071,14 @@ export function BuyerAgreementPage() {
   const [registrationError, setRegistrationError] = useState("");
   const [buyerDraft, setBuyerDraft] = useState<{ name: string; phone: string; email: string; password: string } | null>(null);
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     const raw = typeof window !== "undefined" ? window.sessionStorage.getItem("agrismart_signup_draft") : null;
     if (raw) {
       try {
         setBuyerDraft(JSON.parse(raw));
       } catch {}
     }
-  }, []);
+  }), []);
 
   const completeRegistration = async () => {
     setRegistrationError("");

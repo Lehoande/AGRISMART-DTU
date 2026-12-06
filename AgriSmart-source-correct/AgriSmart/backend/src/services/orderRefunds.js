@@ -57,6 +57,7 @@ async function recordRefund(conn, order, complaint, amounts, refund, reference, 
   const merchandisePaid = amounts.reduce((sum, line) => sum + Math.round(line.amount * 100), 0);
   const remaining = (merchandisePaid - Math.round(Number(ledger.cash_refunded) * 100) - Math.round(amount * 100)) / 100;
   const pointsReversed = Math.max(0, Number(ledger.earned) - Number(ledger.reversed) - earnedPoints(remaining));
+  if (reference) await conn.query('INSERT INTO refund_transfer_references(reference) VALUES (?)', [reference]);
   const [inserted] = await conn.query(
     `INSERT INTO order_item_refunds
      (complaint_id, order_id, product_id, buyer_id, amount, points_restored, points_reversed, transfer_reference, recorded_by)

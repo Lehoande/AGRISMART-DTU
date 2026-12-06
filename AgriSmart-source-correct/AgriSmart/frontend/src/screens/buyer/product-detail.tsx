@@ -1,4 +1,5 @@
 "use client";
+import { deferEffect } from "@/lib/defer-effect";
 import { useEffect, useState } from "react";
 import { ChevronRight, Heart, Minus, Play, Plus, Share2, ShoppingCart, Sprout, Star, Store, Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -37,7 +38,7 @@ export function BuyerProductDetailPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     if (!productId || !/^\d+$/.test(productId)) { setLoadError("Mã sản phẩm không hợp lệ."); setLoading(false); return; }
     let active = true;
     setLoading(true);
@@ -59,7 +60,7 @@ export function BuyerProductDetailPage() {
     }).catch((reason: unknown) => { if (active) setLoadError(reason instanceof Error ? reason.message : "Không tải được sản phẩm."); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [productId]);
+  }), [productId]);
 
   useEffect(() => {
     let active = true;
@@ -269,7 +270,13 @@ export function BuyerProductDetailPage() {
               )}
             </div>
           </div>
-          {!!product.sellerId && <BuyerSellerChatButton size="sm" variant="outline" productId={Number(product.id)}>Chat với người bán</BuyerSellerChatButton>}
+          {!!product.sellerId && (
+            <a href={`/gian-hang/${product.sellerId}`} className="rounded-md border border-green-200 px-3 py-2 text-sm font-medium text-green-800 hover:bg-green-50">
+              Xem gian hàng
+            </a>
+          )}
+          {!!product.sellerId && <BuyerSellerChatButton size="sm" variant="outline" productId={Number(product.id)}
+            sellerId={Number(product.sellerId)}>Chat với người bán</BuyerSellerChatButton>}
           {!!shopProducts.length && <a href="#san-pham-gian-hang" className="text-sm font-semibold text-green-800 hover:underline">Xem sản phẩm của gian hàng</a>}
           {saved && !!product.sellerId && <Button variant="outline" size="sm" disabled={saving} aria-pressed={following} onClick={() => void toggleSaved("shops", Number(product.sellerId), following)}>{following ? "Đang theo dõi" : "Theo dõi gian hàng"}</Button>}
         </section>

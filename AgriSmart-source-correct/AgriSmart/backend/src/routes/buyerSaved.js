@@ -1,11 +1,11 @@
 const router = require('express').Router();
 const pool = require('../db');
-const { auth, allowRoles } = require('../middleware');
+const { auth, allowRoles, BUYER_ROLES } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
 
-router.use(auth(), allowRoles('customer'));
+router.use(auth(), allowRoles(...BUYER_ROLES));
 
 router.get('/', asyncHandler(async (req, res) => {
   const [products, shops] = await Promise.all([
@@ -25,7 +25,7 @@ const resources = Object.freeze({
   products: { table: 'buyer_saved_products', column: 'product_id',
     target: 'SELECT id FROM products WHERE id = ? AND is_active = 1' },
   shops: { table: 'buyer_followed_shops', column: 'seller_id',
-    target: "SELECT user_id FROM seller_profiles WHERE user_id = ? AND status = 'approved'" },
+    target: "SELECT sp.user_id FROM seller_profiles sp JOIN users u ON u.id=sp.user_id AND u.role='seller' WHERE sp.user_id = ? AND sp.status = 'approved'" },
 });
 
 function resource(kind) {

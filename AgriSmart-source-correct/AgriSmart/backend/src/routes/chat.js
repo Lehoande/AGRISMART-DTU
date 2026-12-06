@@ -36,18 +36,45 @@ router.get('/', asyncHandler(async (req, res) => {
   res.json(rows);
 }));
 
+router.get('/unread', asyncHandler(async (req, res) => {
+  const userId = req.user.id;
+  const [[row]] = await pool.query(
+    `SELECT COUNT(*) AS count FROM buyer_seller_conversations c
+     JOIN buyer_seller_messages m ON m.conversation_id = c.id
+       AND m.id > CASE WHEN c.buyer_id = ? THEN c.buyer_read_message_id ELSE c.seller_read_message_id END
+       AND m.sender_id <> ?
+     WHERE c.buyer_id = ? OR c.seller_id = ?`, [userId, userId, userId, userId],
+  );
+  res.json({ count: Number(row.count) });
+}));
+
+router.post('/:id/read', asyncHandler(async (req, res) => {
+  const id = positiveInt(req.params.id, 'conversation_id');
+  const messageId = positiveInt(req.body?.message_id, 'message_id');
+  const userId = req.user.id;
+  await findConversation(pool, id, userId);
+  await pool.query(
+    `UPDATE buyer_seller_conversations c JOIN buyer_seller_messages m ON m.conversation_id = c.id AND m.id = ?
+     SET c.buyer_read_message_id = IF(c.buyer_id = ?, GREATEST(c.buyer_read_message_id, m.id), c.buyer_read_message_id),
+         c.seller_read_message_id = IF(c.seller_id = ?, GREATEST(c.seller_read_message_id, m.id), c.seller_read_message_id)
+     WHERE c.id = ? AND (c.buyer_id = ? OR c.seller_id = ?)`, [messageId, userId, userId, id, userId, userId],
+  );
+  res.json({ ok: true });
+}));
+
 router.post('/by-product', asyncHandler(async (req, res) => {
-  if (req.user.role !== 'customer') {
-    throw new AppError(403, 'Hãy đăng nhập bằng tài khoản người mua để bắt đầu trò chuyện từ sản phẩm.');
-  }
   const productId = positiveInt(req.body.product_id, 'product_id');
   const [[product]] = await pool.query(
     `SELECT p.seller_id FROM products p
      JOIN seller_profiles s ON s.user_id = p.seller_id AND s.status = 'approved'
+     JOIN users shop_user ON shop_user.id = s.user_id AND shop_user.role = 'seller'
      WHERE p.id = ? AND p.is_active = 1`, [productId],
   );
-  if (!product || Number(product.seller_id) === Number(req.user.id)) {
+  if (!product) {
     throw new AppError(404, 'Sản phẩm này chưa có gian hàng để nhắn tin.');
+  }
+  if (Number(product.seller_id) === Number(req.user.id)) {
+    throw new AppError(409, 'Đây là gian hàng của bạn. Hãy chọn cuộc trò chuyện với khách trong hộp thư.');
   }
   const [result] = await pool.query(
     `INSERT INTO buyer_seller_conversations (buyer_id, seller_id) VALUES (?, ?)

@@ -1,11 +1,12 @@
 "use client";
+import { deferEffect } from "@/lib/defer-effect";
 import { useEffect, useState } from "react";
 import { Check, ClipboardList, DollarSign, Package, RefreshCw, Sprout, Truck, Users, Warehouse, X, CreditCard, Eye } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { useNav, type PageId } from "@/lib/nav-store";
-import { confirmBankTransfer, createCategory, decideSellerApplication, deleteCategory, getAdminSellerApplications, getAdminSummary, getAdminOperationsQueue, logoutApi, type AdminQueue, getApiCategories, getMyOrders, getNotifications, markAllNotificationsRead, markNotificationRead, updateCategory, updateOrderStatus, type AdminSellerApplication, type ApiCategory, type UserNotification, getAdminFoodSafetyCerts, decideAdminFoodSafetyCert, fetchAdminFoodSafetyCertBlob, type AdminFoodSafetyCert } from "@/lib/api-client";
+import { confirmCodParcel, getCodParcels, type CodParcel, confirmBankTransfer, createCategory, decideSellerApplication, deleteCategory, getAdminSellerApplications, getAdminSummary, getAdminOperationsQueue, logoutApi, type AdminQueue, getApiCategories, getMyOrders, getNotifications, markAllNotificationsRead, markNotificationRead, updateCategory, updateOrderStatus, type AdminSellerApplication, type ApiCategory, type UserNotification, getAdminFoodSafetyCerts, decideAdminFoodSafetyCert, fetchAdminFoodSafetyCertBlob, type AdminFoodSafetyCert } from "@/lib/api-client";
 import { FoodSafetyPreviewModal } from "@/components/agri/food-safety-preview-modal";
 import { formatPrice } from "@/lib/agri-data";
 import { ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, statusLabel } from "@/lib/status-labels";
@@ -33,7 +34,10 @@ export function AdminCategoriesPage({ isAdmin = false }: { isAdmin?: boolean }) 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const load = async () => { setLoading(true); try { setRows(await getApiCategories()); } catch (e) { toast({ title: "Không tải được danh mục", description: e instanceof Error ? e.message : "Thử lại sau.", variant: "destructive" }); } finally { setLoading(false); } };
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   const submit = async (event: React.FormEvent) => { event.preventDefault(); setSaving(true); try { const row = await createCategory({ name: name.trim(), slug: slug.trim() }); setRows((all) => [...all, row].sort((a,b) => a.name.localeCompare(b.name, "vi"))); setName(""); setSlug(""); toast({ title: "Đã thêm danh mục" }); } catch (e) { toast({ title: "Không thêm được danh mục", description: e instanceof Error ? e.message : "Thử lại sau.", variant: "destructive" }); } finally { setSaving(false); } };
   const edit = async (row: ApiCategory) => { const nextName = window.prompt("Tên danh mục", row.name); if (nextName === null) return; const nextSlug = window.prompt("Mã slug (chữ thường, không dấu)", row.slug); if (nextSlug === null) return; try { const changed = await updateCategory(row.id, { name: nextName.trim(), slug: nextSlug.trim() }); setRows((all) => all.map((item) => item.id === row.id ? changed : item)); toast({ title: "Đã cập nhật danh mục" }); } catch (e) { toast({ title: "Không cập nhật được", description: e instanceof Error ? e.message : "Thử lại sau.", variant: "destructive" }); } };
   const remove = async (row: ApiCategory) => { if (!window.confirm(`Xóa danh mục “${row.name}”?`)) return; try { await deleteCategory(row.id); setRows((all) => all.filter((item) => item.id !== row.id)); toast({ title: "Đã xóa danh mục" }); } catch (e) { toast({ title: "Không xóa được danh mục", description: e instanceof Error ? e.message : "Thử lại sau.", variant: "destructive" }); } };
@@ -64,7 +68,10 @@ export function AdminSellerApplicationsPage({ canManageSellers = true }: { canMa
     catch (reason) { setError(reason instanceof Error ? reason.message : "Không tải được hồ sơ gian hàng"); }
     finally { setLoading(false); }
   };
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const decideApprove = async (application: AdminSellerApplication) => {
     if (!window.confirm(`Xác nhận duyệt gian hàng "${application.farm_name}" và kích hoạt quyền đăng bán?`)) return;
@@ -311,13 +318,13 @@ function AdminOperationQueue() {
   const [queue, setQueue] = useState<AdminQueue | null>(null);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
-  useEffect(() => {
+  useEffect(() => deferEffect(() => {
     let active = true;
     setError("");
     void getAdminOperationsQueue().then(data => { if (active) setQueue(data); })
       .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : "Không tải được việc cần xử lý."); });
     return () => { active = false; };
-  }, [reload]);
+  }), [reload]);
   const tasks: { key: keyof AdminQueue; title: string; page: PageId; shortcut?: string }[] = [
     { key: "seller_apps", title: "Gian hàng chờ duyệt", page: "admin-sellers" },
     { key: "food_safety_certs", title: "Chứng chỉ ATTP chờ duyệt", page: "admin-food-safety" },
@@ -347,13 +354,65 @@ function AdminOperationQueue() {
   </section>;
 }
 
-export function AdminFulfillmentPage({ canViewSummary = true }: { canViewSummary?: boolean } = {}) {
+function CodReconciliation({ orderId }: { orderId: number }) {
+  const [rows, setRows] = useState<CodParcel[] | null>(null);
+  const [amounts, setAmounts] = useState<Record<number, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function load() {
+    setBusy(true);
+    setError("");
+    try { setRows(await getCodParcels(orderId)); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Không tải được dữ liệu COD."); }
+    finally { setBusy(false); }
+  }
+
+  async function confirm(row: CodParcel) {
+    const input = amounts[row.seller_id] ?? "";
+    if (busy || !/^\d+$/.test(input) || !window.confirm("Xác nhận đã đối chiếu tiền thu hộ của kiện này với GHN?")) return;
+    setBusy(true);
+    setError("");
+    try { await confirmCodParcel(orderId, row.seller_id, Number(input)); await load(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Không xác nhận được tiền COD."); }
+    finally { setBusy(false); }
+  }
+
+  return <section className="mt-3 space-y-2 rounded-lg bg-stone-50 p-3">
+    <Button type="button" size="sm" variant="outline" onClick={() => void load()} disabled={busy}>
+      {rows ? "Tải lại đối soát COD" : "Đối soát COD từng kiện"}
+    </Button>
+    {!!error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    {rows?.length === 0 && <p className="text-sm text-stone-600">Chưa có kiện tạo qua GHN.</p>}
+    {rows?.map(row => <div key={row.seller_id} className="grid gap-2 border-t pt-2 text-sm sm:grid-cols-[1fr_auto]">
+      <div>
+        <b>{row.seller_name}</b> · {row.tracking_number}
+        <p>COD dự kiến · {row.ghn_cod_expected == null ? "Chưa lưu" : formatPrice(Number(row.ghn_cod_expected))}</p>
+        <p>{row.ghn_cod_confirmed_at ? "Đã đối soát" : row.carrier_status === "delivered" ? "Đã giao · Chờ đối soát COD" : "Chưa có xác nhận giao thành công từ GHN"}</p>
+      </div>
+      {!row.ghn_cod_confirmed_at && row.carrier_status === "delivered" && row.ghn_cod_expected != null && (
+        <form className="flex items-center gap-2" onSubmit={event => { event.preventDefault(); void confirm(row); }}>
+          <input inputMode="numeric" aria-label={`Số COD thực thu của kiện ${row.tracking_number}`} placeholder="COD thực thu"
+            className="w-28 rounded-md border bg-white px-2 py-1.5" value={amounts[row.seller_id] || ""}
+            onChange={event => setAmounts(current => ({ ...current, [row.seller_id]: event.target.value }))} />
+          <Button size="sm" disabled={busy || !/^\d+$/.test(amounts[row.seller_id] || "")}>Xác nhận</Button>
+        </form>
+      )}
+    </div>)}
+  </section>;
+}
+
+export function AdminFulfillmentPage({ canViewSummary = true, canReconcileCod = false }: { canViewSummary?: boolean; canReconcileCod?: boolean } = {}) {
   const { toast } = useToast();
   const shortcut = useNav(state => state.selectedSearchQuery);
-  const [orderFilter, setOrderFilter] = useState("all");
+  const [orderFilter, setOrderFilter] = useState(shortcut === "pending" || shortcut === "bank" ? shortcut : "all");
   const [query, setQuery] = useState("");
   const [busyOrder, setBusyOrder] = useState<number | null>(null);
-  useEffect(() => setOrderFilter(shortcut === "pending" || shortcut === "bank" ? shortcut : "all"), [shortcut]);
+  const [previousShortcut, setPreviousShortcut] = useState(shortcut);
+  if (previousShortcut !== shortcut) {
+    setPreviousShortcut(shortcut);
+    setOrderFilter(shortcut === "pending" || shortcut === "bank" ? shortcut : "all");
+  }
   const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -399,7 +458,11 @@ export function AdminFulfillmentPage({ canViewSummary = true }: { canViewSummary
       <Button size="sm" variant="outline" disabled={busyOrder !== null} onClick={() => void loadOrders()}>Tải lại</Button>
     </div>
     {!loading && visibleOrders.length === 0 && <p className="rounded-xl bg-white p-6 text-stone-500">Chưa có đơn phù hợp.</p>}
-    <div className="space-y-3">{visibleOrders.map((order) => <article key={order.id} className="rounded-xl border bg-white p-5"><div className="flex flex-wrap justify-between gap-3"><div><h2 className="font-bold">Đơn #{order.id} <Badge className="ml-2">{statusLabel(labels, order.status)}</Badge></h2><p className="mt-1 text-sm text-stone-500">{order.customer_name} · {formatShippingAddress(order.shipping_address)}</p><p className="mt-1 text-xs text-stone-500">{statusLabel(PAYMENT_METHOD_LABELS, order.payment_method)} · {order.payment_status === "paid" ? "Đã thanh toán" : order.bank_transfer_claimed_at && order.payment_status === "unpaid" ? "Khách báo đã chuyển · chờ đối soát" : statusLabel(PAYMENT_STATUS_LABELS, order.payment_status)}</p></div><div className="text-right"><b>{formatPrice(Number(order.total))}</b><p className="text-xs text-stone-500">{new Date(order.created_at).toLocaleString("vi-VN")}</p></div></div><div className="my-3 space-y-1 text-sm">{order.items?.map((item, index) => <p key={`${item.product_name}-${index}`}>{item.product_name} × {item.quantity}</p>)}</div><div className="flex flex-wrap gap-2">{order.payment_method === "banking" && order.payment_status === "unpaid" && order.status !== "cancelled" && <Button variant="outline" disabled={busyOrder !== null} onClick={() => void confirmTransfer(order.id)}>Xác nhận đã nhận tiền</Button>}{nextStatus[order.status] && <Button disabled={busyOrder !== null} onClick={() => moveOrder(order.id, nextStatus[order.status])}>Chuyển trạng thái: {statusLabel(labels, nextStatus[order.status])}</Button>}</div></article>)}</div>
+    <div className="space-y-3">{visibleOrders.map((order) => {
+      const awaitsPayment = ["banking", "vnpay", "momo"].includes(order.payment_method) && order.payment_status !== "paid";
+      const next = nextStatus[order.status];
+      return <article key={order.id} className="rounded-xl border bg-white p-5"><div className="flex flex-wrap justify-between gap-3"><div><h2 className="font-bold">Đơn #{order.id} <Badge className="ml-2">{statusLabel(labels, order.status)}</Badge></h2><p className="mt-1 text-sm text-stone-500">{order.customer_name} · {formatShippingAddress(order.shipping_address)}</p><p className="mt-1 text-xs text-stone-500">{statusLabel(PAYMENT_METHOD_LABELS, order.payment_method)} · {order.payment_status === "paid" ? "Đã thanh toán" : order.bank_transfer_claimed_at && order.payment_status === "unpaid" ? "Khách báo đã chuyển · chờ đối soát" : statusLabel(PAYMENT_STATUS_LABELS, order.payment_status)}</p></div><div className="text-right"><b>{formatPrice(Number(order.total))}</b><p className="text-xs text-stone-500">{new Date(order.created_at).toLocaleString("vi-VN")}</p></div></div><div className="my-3 space-y-1 text-sm">{order.items?.map((item, index) => <p key={`${item.product_name}-${index}`}>{item.product_name} × {item.quantity}</p>)}</div><div className="flex flex-wrap gap-2">{order.payment_method === "banking" && order.payment_status === "unpaid" && order.status !== "cancelled" && <Button variant="outline" disabled={busyOrder !== null} onClick={() => void confirmTransfer(order.id)}>Xác nhận đã nhận tiền</Button>}{next && <Button disabled={busyOrder !== null || (awaitsPayment && next !== "cancelled")} onClick={() => moveOrder(order.id, nextStatus[order.status])}>Chuyển trạng thái: {statusLabel(labels, nextStatus[order.status])}</Button>}</div>{next && awaitsPayment && next !== "cancelled" && <p className="mt-2 text-sm text-amber-800">{order.payment_method === "banking" ? "Đối chiếu giao dịch và xác nhận đã nhận tiền để tiếp tục xử lý đơn." : "Chờ thanh toán thành công để tiếp tục xử lý đơn."}</p>}{canReconcileCod && order.payment_method === "cod" && order.status !== "cancelled" && <CodReconciliation orderId={order.id} />}</article>;
+    })}</div>
   </main></AdminShell>;
 }
 
@@ -427,7 +490,8 @@ export function AdminFoodSafetyPage() {
   };
 
   useEffect(() => {
-    void load(statusFilter);
+    const timer = window.setTimeout(() => { void load(statusFilter); }, 0);
+    return () => window.clearTimeout(timer);
   }, [statusFilter]);
 
   const handlePreview = async (cert: AdminFoodSafetyCert) => {
