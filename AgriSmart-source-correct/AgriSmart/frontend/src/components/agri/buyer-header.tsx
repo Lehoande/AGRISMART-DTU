@@ -352,6 +352,8 @@ export function BuyerHeader() {
                                 {formatPrice(item.product.price * item.quantity)}
                               </span>
                               <button
+                                type="button"
+                                aria-label={`Xóa ${item.product.name} khỏi giỏ hàng`}
                                 onClick={() => removeItem(item.product.id)}
                                 className="text-xs text-red-500 hover:underline mt-1"
                               >

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useRouter } from "next/navigation";
+import ReactMarkdown from "react-markdown";
 import { ChatAccess } from "@/components/agri/buyer-seller-chat";
 import { apiRequest, getAuthToken } from "@/lib/api-client";
 import { useNav } from "@/lib/nav-store";
@@ -284,7 +285,9 @@ export function AIChatWidget() {
                       : "rounded-tl-xs border border-stone-200/90 bg-white text-stone-800"
                   }`}
                 >
-                  <p className="whitespace-pre-line">{msg.text}</p>
+                  <div className="markdown-message">
+                    <ReactMarkdown skipHtml disallowedElements={["img"]}>{msg.text}</ReactMarkdown>
+                  </div>
                 </div>
                 {msg.disclaimer && (
                   <span className="mt-1 max-w-[85%] text-[10px] text-stone-400">

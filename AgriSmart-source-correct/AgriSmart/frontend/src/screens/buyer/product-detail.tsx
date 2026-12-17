@@ -87,6 +87,9 @@ export function BuyerProductDetailPage() {
   const row = loadedProduct?.row;
   const videoUrl = resolveProductVideoUrl(row?.video_url);
   const showingVideo = media === "video" && !!videoUrl;
+  const showPhotoPlaceholder = ({ currentTarget }: React.SyntheticEvent<HTMLImageElement>) => {
+    if (!currentTarget.src.endsWith("/product-placeholder.svg")) currentTarget.src = "/product-placeholder.svg";
+  };
   const photos = Number(row?.photo_count) || 0;
   const photoUrl = (position: number) => photos && row
     ? productPhotoEndpoint(row.variant_parent_id ?? row.id, position)
@@ -124,7 +127,7 @@ export function BuyerProductDetailPage() {
 
   const handleBuyNow = () => {
     if (!quantity) return;
-    addItem(selected, quantity);
+    addItem(selected, quantity, false);
     navigate("buyer-checkout");
   };
 
@@ -178,13 +181,13 @@ export function BuyerProductDetailPage() {
                 videoError ? <p role="alert" className="grid h-full place-items-center bg-stone-900 p-6 text-center text-white">Không phát được video. Hãy chọn ảnh hoặc thử mở lại video.</p>
                   : <video src={videoUrl} poster={photoUrl(1)} controls playsInline preload="metadata" aria-label={`Video ${product.name}`}
                       className="h-full w-full bg-black object-contain" onError={() => setVideoError(true)} />
-              ) : <img src={photoUrl(typeof media === "number" ? media : 1)} alt={product.name} className="h-full w-full object-contain" />}
+              ) : <img src={photoUrl(typeof media === "number" ? media : 1)} alt={product.name} className="h-full w-full object-contain" onError={showPhotoPlaceholder} />}
             </div>
             {(photos > 1 || videoUrl) && <div className="flex gap-2 overflow-x-auto p-0.5" aria-label="Ảnh và video sản phẩm">
               {Array.from({ length: Math.max(1, photos) }, (_, index) => index + 1).map(position => (
                 <button key={position} type="button" aria-label={`Xem ảnh ${position}`} aria-pressed={media === position} onClick={() => setMedia(position)}
                   className="size-16 shrink-0 overflow-hidden rounded-md border border-stone-200 bg-stone-50 aria-pressed:border-green-700 aria-pressed:ring-1 aria-pressed:ring-green-700">
-                  <img src={photoUrl(position)} alt="" loading="lazy" className="h-full w-full object-cover" />
+                  <img src={photoUrl(position)} alt="" loading="lazy" className="h-full w-full object-cover" onError={showPhotoPlaceholder} />
                 </button>
               ))}
               {videoUrl && <button type="button" aria-pressed={showingVideo} onClick={() => { setVideoError(false); setMedia("video"); }}

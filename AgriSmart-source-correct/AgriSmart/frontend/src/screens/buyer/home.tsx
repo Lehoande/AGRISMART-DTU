@@ -27,6 +27,7 @@ import {
 } from "@/lib/agri-data";
 import { ProductCard } from "@/components/agri/product-card";
 import { BuyerHeader } from "@/components/agri/buyer-header";
+import { HomeQrButton } from "@/components/agri/home-qr-button";
 import { getApiCategories, getApiProducts, getPublicReviews, getPublicStats, type ApiCategory, type PublicReview } from "@/lib/api-client";
 import { mapApiProduct } from "@/lib/product-mapper";
 
@@ -118,6 +119,7 @@ export function BuyerHomePage() {
                     <Brain className="size-4 mr-2" />
                     Khám phá AI
                   </Button>
+                  <HomeQrButton />
                 </div>
               </div>
             </motion.div>

@@ -14,7 +14,7 @@ type CartStore = {
   promoSellerId: number | null;
   promoTarget: "items" | "shipping";
   isOpen: boolean;
-  addItem: (product: Product, quantity?: number) => void;
+  addItem: (product: Product, quantity?: number, openCart?: boolean) => void;
   removeItem: (productId: string) => void;
   updateQuantity: (productId: string, quantity: number) => void;
   clearCart: () => void;
@@ -32,7 +32,7 @@ export const useCart = create<CartStore>((set, get) => ({
   promoSellerId: null,
   promoTarget: "items",
   isOpen: false,
-  addItem: (product, quantity = 1) => {
+  addItem: (product, quantity = 1, openCart = true) => {
     const maxStock = Number.isFinite(product.stock) && product.stock > 0 ? Math.floor(product.stock) : 0;
     if (maxStock <= 0) return;
     const safeAdd = Math.max(1, Math.floor(Number.isFinite(quantity) ? quantity : 1));
@@ -46,10 +46,10 @@ export const useCart = create<CartStore>((set, get) => ({
             ? { ...i, product, quantity: nextQty }
             : i
         ),
-        isOpen: true,
+        isOpen: openCart,
       });
     } else {
-      set({ items: [...items, { product, quantity: Math.min(maxStock, safeAdd) }], isOpen: true });
+      set({ items: [...items, { product, quantity: Math.min(maxStock, safeAdd) }], isOpen: openCart });
     }
   },
   removeItem: (productId) =>
@@ -65,7 +65,7 @@ export const useCart = create<CartStore>((set, get) => ({
       }),
     });
   },
-  clearCart: () => set({ items: [], promoCode: null, promoPercent: 0, promoSellerId: null, promoTarget: "items" }),
+  clearCart: () => set({ items: [], isOpen: false, promoCode: null, promoPercent: 0, promoSellerId: null, promoTarget: "items" }),
   setPromotion: (promoCode, promoPercent = 0, promoSellerId = null, promoTarget = "items") => set({ promoCode, promoPercent, promoSellerId, promoTarget }),
   setOpen: (open) => set({ isOpen: open }),
   getTotalItems: () => get().items.reduce((sum, i) => sum + i.quantity, 0),

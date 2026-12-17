@@ -127,6 +127,8 @@ export function BuyerCartPage() {
                         </Badge>
                       </div>
                       <button
+                        type="button"
+                        aria-label={`Xóa ${item.product.name} khỏi giỏ hàng`}
                         onClick={() => removeItem(item.product.id)}
                         className="text-stone-400 hover:text-red-500 p-1"
                       >

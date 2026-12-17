@@ -1,3 +1,5 @@
+import { useCart } from "./cart-store";
+
 const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
 const API_BASE_URL =
   configuredApiUrl && !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(configuredApiUrl)
@@ -147,6 +149,7 @@ export function getAuthToken(): string | null {
 
 export function clearAuthToken() {
   if (typeof window === "undefined") return;
+  if (!isAdminPortal()) useCart.getState().clearCart();
   window.localStorage.removeItem(authStorageKey());
   window.localStorage.removeItem(avatarStorageKey());
   window.dispatchEvent(new Event("agrismart-avatar-updated"));
@@ -179,6 +182,8 @@ export async function loginApi(email: string, password: string, sellerPhone = fa
 
 function saveLoginToken(token: string) {
   if (typeof window === "undefined") return;
+  const previousToken = window.localStorage.getItem(authStorageKey());
+  if (!isAdminPortal() && previousToken && previousToken !== token) useCart.getState().clearCart();
   window.localStorage.setItem(authStorageKey(), token);
   window.localStorage.removeItem(avatarStorageKey());
   window.dispatchEvent(new Event("agrismart-avatar-updated"));
