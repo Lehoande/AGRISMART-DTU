@@ -6,6 +6,8 @@ const { maximumPoints, earnedPoints, pointValue, getBalance, recordPoints } = re
 const { promotionDiscount } = require('./promotionDiscount');
 const { sendMail } = require('./mailer');
 const { nextWorkingDay } = require('./workingDays');
+const { publicFoodSafetyEligibility } = require('../lib/productFoodSafety');
+const { allocateOrderItemToBatches, restoreOrderItemBatches } = require('./productBatchInventory');
 
 async function getCheckoutReplay(conn, userId, idempotencyKey) {
   const [[order]] = await conn.query(`SELECT o.id,
@@ -69,7 +71,7 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
     const ids = cart.map((c) => c.product_id);
     const [products] = await conn.query(
       `SELECT p.id, p.name, p.price, p.stock, p.is_active, p.seller_id FROM products p
-       WHERE p.id IN (?)
+       WHERE p.id IN (?) AND ${publicFoodSafetyEligibility('p')}
          AND (p.variant_parent_id IS NULL OR EXISTS (SELECT 1 FROM products base WHERE base.id = p.variant_parent_id AND base.is_active = 1))
          AND (p.seller_id IS NULL OR EXISTS (
          SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id = p.seller_id AND sp.status = 'approved'
@@ -127,6 +129,12 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
 
     await conn.query('INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity) VALUES ?',
       [lines.map((l) => [orderId, l.product.id, l.product.name, l.product.price, l.quantity])]);
+    const [createdItems] = await conn.query(
+      'SELECT id, product_id, quantity FROM order_items WHERE order_id = ? ORDER BY id', [orderId],
+    );
+    for (const item of createdItems) {
+      await allocateOrderItemToBatches(conn, item.id, item.product_id, item.quantity);
+    }
     await conn.query('INSERT INTO inventory_logs (product_id, change_qty, stock_after, reason, user_id) VALUES ?',
       [lines.map((l) => [l.product.id, -l.quantity, l.product.stock - l.quantity, `Bán cho đơn #${orderId}`, userId])]);
     await conn.query('INSERT INTO browsing_events (user_id, product_id, event_type) VALUES ?',
@@ -136,9 +144,13 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
     if (!items) await conn.query('DELETE FROM cart_items WHERE user_id = ?', [userId]);
     if (promo_code) await conn.query('UPDATE promotions SET use_count = use_count + 1 WHERE code = ?', [promo_code]);
 
+    const buyerNotification = pay.paymentStatus === 'paid'
+      ? { title: 'Thanh toán thành công', message: `Đơn #${orderId} đã được xác nhận thanh toán, tổng ${vnd(grandTotal)}.` }
+      : payment_method === 'cod'
+        ? { title: 'Đơn hàng đã được tiếp nhận', message: `Đơn #${orderId} đã được ghi nhận, tổng ${vnd(grandTotal)}. Bạn thanh toán khi nhận hàng.` }
+        : { title: 'Đơn hàng đang chờ thanh toán', message: `Đơn #${orderId} đã được tạo, tổng ${vnd(grandTotal)}. Đơn chỉ được xử lý sau khi hệ thống xác nhận đã nhận tiền.` };
     await notifyUser(conn, userId, {
-      type: 'order_status', title: 'Đặt hàng thành công',
-      message: `Đơn #${orderId} đã được tạo, tổng ${vnd(grandTotal)}.`, orderId,
+      type: 'order_status', ...buyerNotification, orderId,
     });
     const sellerIds = new Set(lines.map(line => line.product.seller_id).filter(id => id != null));
     for (const sellerId of sellerIds) {
@@ -155,10 +167,15 @@ async function checkout(userId, { shipping_name, shipping_phone, shipping_addres
       [shipping_name, shipping_phone, shipping_street_address || shipping_address, shipping_ward || null, shipping_district || null, shipping_province || null, userId]);
     await conn.commit();
 
+    const paymentMessage = pay.paymentStatus === 'paid'
+      ? 'Thanh toán đã được xác nhận.'
+      : payment_method === 'cod'
+        ? 'Bạn sẽ thanh toán khi nhận hàng.'
+        : 'Đơn đang chờ thanh toán và chỉ được xử lý sau khi hệ thống xác nhận đã nhận tiền.';
     sendMail({
       to: user.email,
-      subject: `AgriSmart - Xác nhận đơn hàng #${orderId}`,
-      text: `Xin chào ${user.name},\n\nĐơn #${orderId} đã được ghi nhận.\nTạm tính: ${vnd(total)}\nPhí vận chuyển: ${vnd(shippingFee)}\nTổng tiền: ${vnd(grandTotal)}\nĐịa chỉ giao: ${shipping_address}\n\nCảm ơn bạn đã mua nông sản tại AgriSmart!`,
+      subject: `AgriSmart - Thông tin đơn hàng #${orderId}`,
+      text: `Xin chào ${user.name},\n\nĐơn #${orderId} đã được ghi nhận. ${paymentMessage}\nTạm tính: ${vnd(total)}\nPhí vận chuyển: ${vnd(shippingFee)}\nTổng tiền: ${vnd(grandTotal)}\nĐịa chỉ giao: ${shipping_address}\n\nCảm ơn bạn đã mua nông sản tại AgriSmart!`,
     });
     return { id: orderId, subtotal: total, discount_code: promo_code || null, discount_amount: discountAmount, discount_target: discountTarget, points_used, points_discount: pointsDiscount, shipping_fee: shippingFee, total: grandTotal, status: 'pending', payment_status: pay.paymentStatus };
   } catch (err) {
@@ -198,17 +215,24 @@ async function updateStatus(orderId, newStatus, actor, cancellationReason = null
       }
     }
     if (actor.role === 'seller') {
-      const isOwnPurchaseCancellation = Number(order.user_id) === Number(actor.id) && newStatus === 'cancelled' && order.status === 'pending';
-      if (!isOwnPurchaseCancellation) {
-        const [[sellerItem]] = await conn.query('SELECT oi.id FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? AND p.seller_id = ? LIMIT 1', [orderId, actor.id]);
-        if (!sellerItem) throw new AppError(403, 'Đơn hàng không có sản phẩm của bạn');
-        if (!['confirmed', 'shipping'].includes(newStatus)) throw new AppError(403, 'Người bán chỉ được xác nhận và chuyển đơn sang giao hàng');
-        const [[otherShopItem]] = await conn.query(
-          'SELECT oi.id FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? AND NOT (p.seller_id <=> ?) LIMIT 1',
-          [orderId, actor.id],
-        );
-        if (otherShopItem) throw new AppError(409, 'Đơn nhiều gian hàng do AgriSmart cập nhật trạng thái chung.');
-        if (['vnpay', 'momo'].includes(order.payment_method) && order.payment_status !== 'paid') throw new AppError(409, 'Chỉ xử lý đơn online sau khi thanh toán thành công');
+      const [[sellerItem]] = await conn.query('SELECT oi.id FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? AND p.seller_id = ? LIMIT 1', [orderId, actor.id]);
+      if (!sellerItem) throw new AppError(403, 'Đơn hàng không có sản phẩm của gian hàng bạn');
+      const [[otherShopItem]] = await conn.query(
+        'SELECT oi.id FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? AND NOT (p.seller_id <=> ?) LIMIT 1',
+        [orderId, actor.id],
+      );
+      if (otherShopItem) throw new AppError(409, 'Đơn nhiều gian hàng cần được tách theo từng người bán trước khi xử lý.');
+      if (newStatus === 'cancelled') {
+        if (order.status !== 'pending') throw new AppError(409, 'Người bán chỉ có thể từ chối đơn khi đơn còn chờ xác nhận.');
+        if (order.payment_status === 'paid') throw new AppError(409, 'Đơn đã thanh toán cần đi qua quy trình hoàn tiền trước khi hủy.');
+        if (typeof cancellationReason !== 'string' || cancellationReason.trim().length < 5 || cancellationReason.trim().length > 500) {
+          throw new AppError(400, 'Nhập lý do từ chối đơn hàng (5–500 ký tự).');
+        }
+      } else if (!['confirmed', 'shipping'].includes(newStatus)) {
+        throw new AppError(403, 'Người bán chỉ được xác nhận, từ chối đơn chờ xử lý hoặc chuyển đơn sang giao hàng.');
+      }
+      if (['vnpay', 'momo'].includes(order.payment_method) && order.payment_status !== 'paid' && newStatus !== 'cancelled') {
+        throw new AppError(409, 'Chỉ xử lý đơn online sau khi thanh toán thành công');
       }
     }
     if (['banking', 'vnpay', 'momo'].includes(order.payment_method) && order.payment_status !== 'paid' && newStatus !== 'cancelled') {
@@ -220,14 +244,18 @@ async function updateStatus(orderId, newStatus, actor, cancellationReason = null
 
     let paymentStatus = order.payment_status;
     if (newStatus === 'cancelled') {
-      const [items] = await conn.query('SELECT product_id, quantity FROM order_items WHERE order_id = ? ORDER BY product_id', [orderId]);
+      const [items] = await conn.query('SELECT id, product_id, quantity FROM order_items WHERE order_id = ? ORDER BY product_id, id', [orderId]);
       const ids = items.map((i) => i.product_id);
       const [locked] = await conn.query('SELECT id, stock FROM products WHERE id IN (?) ORDER BY id FOR UPDATE', [ids]);
       const stockOf = new Map(locked.map((p) => [p.id, p.stock]));
       for (const it of items) {
-        await conn.query('UPDATE products SET stock = stock + ? WHERE id = ?', [it.quantity, it.product_id]);
+        const restored = await restoreOrderItemBatches(conn, it.id, it.product_id, it.quantity);
+        if (!restored) continue;
+        const stockAfter = Number(stockOf.get(it.product_id) || 0) + restored;
+        await conn.query('UPDATE products SET stock = stock + ? WHERE id = ?', [restored, it.product_id]);
+        stockOf.set(it.product_id, stockAfter);
         await conn.query('INSERT INTO inventory_logs (product_id, change_qty, stock_after, reason, user_id) VALUES (?,?,?,?,?)',
-          [it.product_id, it.quantity, stockOf.get(it.product_id) + it.quantity, `Hoàn kho do huỷ đơn #${orderId}`, actor.id]);
+          [it.product_id, restored, stockAfter, `Hoàn kho do huỷ đơn #${orderId}`, actor.id]);
       }
     }
     if (newStatus === 'completed' && order.payment_method === 'cod') {
@@ -303,7 +331,26 @@ async function getOrderDetail(orderId) {
        u.name AS customer_name FROM orders o JOIN users u ON u.id = o.user_id WHERE o.id = ?`, [orderId]);
   if (!order) throw new AppError(404, 'Không tìm thấy đơn hàng');
   const [items] = await pool.query(
-    'SELECT product_id, product_name, unit_price, quantity, unit_price * quantity AS line_total FROM order_items WHERE order_id = ?', [orderId]);
+    `SELECT oi.id AS order_item_id, oi.product_id, oi.product_name, oi.unit_price, oi.quantity, oi.unit_price * oi.quantity AS line_total,
+            p.seller_id, sp.farm_name AS seller_name
+     FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id
+     LEFT JOIN seller_profiles sp ON sp.user_id = p.seller_id WHERE oi.order_id = ?`, [orderId]);
+  const [allocations] = items.length ? await pool.query(
+    `SELECT ob.order_item_id, b.batch_code, b.harvest_date, b.expiry_date, ob.quantity
+     FROM order_item_batches ob JOIN product_batches b ON b.id = ob.batch_id
+     WHERE ob.order_item_id IN (?) ORDER BY b.expiry_date IS NULL, b.expiry_date, b.harvest_date, b.id`,
+    [items.map(item => item.order_item_id)],
+  ) : [[]];
+  const batchesByItem = new Map();
+  for (const allocation of allocations) {
+    const group = batchesByItem.get(allocation.order_item_id) || [];
+    group.push({ batch_code: allocation.batch_code, harvest_date: allocation.harvest_date, expiry_date: allocation.expiry_date, quantity: allocation.quantity });
+    batchesByItem.set(allocation.order_item_id, group);
+  }
+  for (const item of items) {
+    item.batches = batchesByItem.get(item.order_item_id) || [];
+    delete item.order_item_id;
+  }
   const [history] = await pool.query(
     'SELECT from_status, to_status, changed_by, created_at FROM order_status_history WHERE order_id = ? ORDER BY id', [orderId]);
   return { ...order, items, history };

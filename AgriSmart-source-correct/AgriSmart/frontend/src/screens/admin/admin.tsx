@@ -1,23 +1,27 @@
 "use client";
 import { deferEffect } from "@/lib/defer-effect";
 import { useEffect, useState } from "react";
-import { Check, ClipboardList, DollarSign, Package, RefreshCw, Sprout, Truck, Users, Warehouse, X, CreditCard, Eye } from "lucide-react";
+import { Check, ClipboardList, DollarSign, Package, RefreshCw, Sprout, Truck, Users, Warehouse, X, CreditCard, Eye, BarChart3 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { useNav, type PageId } from "@/lib/nav-store";
-import { confirmCodParcel, getCodParcels, type CodParcel, confirmBankTransfer, createCategory, decideSellerApplication, deleteCategory, getAdminSellerApplications, getAdminSummary, getAdminOperationsQueue, logoutApi, type AdminQueue, getApiCategories, getMyOrders, getNotifications, markAllNotificationsRead, markNotificationRead, updateCategory, updateOrderStatus, type AdminSellerApplication, type ApiCategory, type UserNotification, getAdminFoodSafetyCerts, decideAdminFoodSafetyCert, fetchAdminFoodSafetyCertBlob, type AdminFoodSafetyCert } from "@/lib/api-client";
+import { confirmCodParcel, getCodParcels, type CodParcel, confirmBankTransfer, createCategory, decideSellerApplication, deleteCategory, getAdminSellerApplications, getAdminSummary, getAdminOperationsQueue, getAdminAuditLog, getAdminProductFoodSafetyCertificates, decideAdminProductFoodSafetyCertificate, fetchAdminProductFoodSafetyCertificateBlob, getAdminProductBatches, decideAdminProductBatch, type AdminProductBatch, logoutApi, type AdminQueue, type AdminAuditEvent, type AdminProductFoodSafetyCertificate, getApiCategories, getMyOrders, getNotifications, markAllNotificationsRead, markNotificationRead, updateCategory, overrideAdminOrderStatus, type AdminSellerApplication, type ApiCategory, type UserNotification, getAdminFoodSafetyCerts, decideAdminFoodSafetyCert, fetchAdminFoodSafetyCertBlob, type AdminFoodSafetyCert, type AdminStatsSummary } from "@/lib/api-client";
 import { FoodSafetyPreviewModal } from "@/components/agri/food-safety-preview-modal";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { formatPrice } from "@/lib/agri-data";
 import { ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, statusLabel } from "@/lib/status-labels";
 import { formatShippingAddress } from "@/lib/shipping-address";
 
 type AdminOrder = { id: number; customer_name: string; status: string; total: number; created_at: string; shipping_address: string; payment_method: string; payment_status: string; bank_transfer_claimed_at?: string | null; items: Array<{ product_name: string; quantity: number }> };
-type AdminStats = { revenue: number; orders: number; products: number; inventory_units: number; customers: number; topProducts: Array<{ product_name: string; sold: number }> };
+type AdminStats = AdminStatsSummary;
 const labels = ORDER_STATUS_LABELS;
 const nextStatus: Record<string, string> = { pending: "confirmed", confirmed: "shipping", shipping: "completed" };
+const sellerStatusLabels: Record<AdminSellerApplication["status"], string> = {
+  pending: "Chờ duyệt", needs_update: "Cần bổ sung", approved: "Đã duyệt", rejected: "Từ chối", suspended: "Tạm khóa",
+};
 
-export function AdminShell({ children, canViewSummary = true, canManageSellers = true }: { children: React.ReactNode; canViewSummary?: boolean; canManageSellers?: boolean }) {
+export function AdminShell({ children, canViewSummary = true, canManageSellers = false }: { children: React.ReactNode; canViewSummary?: boolean; canManageSellers?: boolean }) {
   const navigate = useNav((state) => state.navigate);
   const currentPage = useNav((state) => state.currentPage);
   const navClass = (active: boolean) => `w-full rounded-lg px-3 py-2 text-left transition-colors ${active ? "bg-amber-700 text-white" : "text-stone-200 hover:bg-stone-800"}`;
@@ -41,7 +45,7 @@ export function AdminCategoriesPage({ isAdmin = false }: { isAdmin?: boolean }) 
   const submit = async (event: React.FormEvent) => { event.preventDefault(); setSaving(true); try { const row = await createCategory({ name: name.trim(), slug: slug.trim() }); setRows((all) => [...all, row].sort((a,b) => a.name.localeCompare(b.name, "vi"))); setName(""); setSlug(""); toast({ title: "Đã thêm danh mục" }); } catch (e) { toast({ title: "Không thêm được danh mục", description: e instanceof Error ? e.message : "Thử lại sau.", variant: "destructive" }); } finally { setSaving(false); } };
   const edit = async (row: ApiCategory) => { const nextName = window.prompt("Tên danh mục", row.name); if (nextName === null) return; const nextSlug = window.prompt("Mã slug (chữ thường, không dấu)", row.slug); if (nextSlug === null) return; try { const changed = await updateCategory(row.id, { name: nextName.trim(), slug: nextSlug.trim() }); setRows((all) => all.map((item) => item.id === row.id ? changed : item)); toast({ title: "Đã cập nhật danh mục" }); } catch (e) { toast({ title: "Không cập nhật được", description: e instanceof Error ? e.message : "Thử lại sau.", variant: "destructive" }); } };
   const remove = async (row: ApiCategory) => { if (!window.confirm(`Xóa danh mục “${row.name}”?`)) return; try { await deleteCategory(row.id); setRows((all) => all.filter((item) => item.id !== row.id)); toast({ title: "Đã xóa danh mục" }); } catch (e) { toast({ title: "Không xóa được danh mục", description: e instanceof Error ? e.message : "Thử lại sau.", variant: "destructive" }); } };
-  return <AdminShell><main className="space-y-5 p-4 lg:p-8"><header><h1 className="text-2xl font-bold">Quản lý danh mục</h1><p className="text-sm text-stone-500">Danh mục sản phẩm dùng chung với cửa hàng. Không thể xóa mục đang có sản phẩm.</p></header><form onSubmit={submit} className="grid gap-3 rounded-xl border bg-white p-5 sm:grid-cols-[1fr_1fr_auto]"><input required minLength={2} maxLength={100} value={name} onChange={(e)=>setName(e.target.value)} placeholder="Tên danh mục" className="h-10 rounded-lg border px-3"/><input required pattern="[-a-z0-9]{2,120}" value={slug} onChange={(e)=>setSlug(e.target.value)} placeholder="ma-danh-muc" className="h-10 rounded-lg border px-3"/><Button disabled={saving}>{saving ? "Đang lưu…" : "Thêm danh mục"}</Button></form><section className="divide-y rounded-xl border bg-white px-5">{loading ? <p className="py-5 text-sm text-stone-500">Đang tải…</p> : rows.map((row)=><div key={row.id} className="flex flex-wrap items-center justify-between gap-3 py-4"><div><b>{row.name}</b><p className="text-xs text-stone-500">/{row.slug}</p></div><div className="flex gap-2"><Button variant="outline" size="sm" onClick={()=>void edit(row)}>Sửa</Button><Button variant="outline" size="sm" disabled={!isAdmin} className="text-red-700" onClick={()=>void remove(row)}>Xóa</Button></div></div>)}</section></main></AdminShell>;
+  return <AdminShell canManageSellers={isAdmin}><main className="space-y-5 p-4 lg:p-8"><header><h1 className="text-2xl font-bold">Quản lý danh mục</h1><p className="text-sm text-stone-500">Danh mục sản phẩm dùng chung với cửa hàng. Không thể xóa mục đang có sản phẩm.</p></header><form onSubmit={submit} className="grid gap-3 rounded-xl border bg-white p-5 sm:grid-cols-[1fr_1fr_auto]"><input required minLength={2} maxLength={100} value={name} onChange={(e)=>setName(e.target.value)} placeholder="Tên danh mục" className="h-10 rounded-lg border px-3"/><input required pattern="[-a-z0-9]{2,120}" value={slug} onChange={(e)=>setSlug(e.target.value)} placeholder="ma-danh-muc" className="h-10 rounded-lg border px-3"/><Button disabled={saving}>{saving ? "Đang lưu…" : "Thêm danh mục"}</Button></form><section className="divide-y rounded-xl border bg-white px-5">{loading ? <p className="py-5 text-sm text-stone-500">Đang tải…</p> : rows.map((row)=><div key={row.id} className="flex flex-wrap items-center justify-between gap-3 py-4"><div><b>{row.name}</b><p className="text-xs text-stone-500">/{row.slug}</p></div><div className="flex gap-2"><Button variant="outline" size="sm" onClick={()=>void edit(row)}>Sửa</Button><Button variant="outline" size="sm" disabled={!isAdmin} className="text-red-700" onClick={()=>void remove(row)}>Xóa</Button></div></div>)}</section></main></AdminShell>;
 }
 
 const REJECTION_TEMPLATES = [
@@ -58,20 +62,22 @@ export function AdminSellerApplicationsPage({ canManageSellers = true }: { canMa
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [workingId, setWorkingId] = useState<number | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"pending" | "needs_update" | "approved" | "rejected" | "suspended" | "all">("pending");
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
   const [rejectingApp, setRejectingApp] = useState<AdminSellerApplication | null>(null);
   const [rejectionNote, setRejectionNote] = useState("");
+  const [decisionStatus, setDecisionStatus] = useState<"rejected" | "needs_update" | "suspended">("rejected");
 
-  const load = async () => {
+  const load = async (filter = statusFilter) => {
     setLoading(true);
-    try { setApplications(await getAdminSellerApplications("pending")); setError(""); }
+    try { setApplications(await getAdminSellerApplications(filter)); setError(""); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Không tải được hồ sơ gian hàng"); }
     finally { setLoading(false); }
   };
   useEffect(() => {
-    const timer = window.setTimeout(() => { void load(); }, 0);
+    const timer = window.setTimeout(() => { void load(statusFilter); }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [statusFilter]);
 
   const decideApprove = async (application: AdminSellerApplication) => {
     if (!window.confirm(`Xác nhận duyệt gian hàng "${application.farm_name}" và kích hoạt quyền đăng bán?`)) return;
@@ -85,8 +91,9 @@ export function AdminSellerApplicationsPage({ canManageSellers = true }: { canMa
     } finally { setWorkingId(null); }
   };
 
-  const openRejectDialog = (application: AdminSellerApplication) => {
+  const openDecisionDialog = (application: AdminSellerApplication, status: "rejected" | "needs_update" | "suspended") => {
     setRejectingApp(application);
+    setDecisionStatus(status);
     setRejectionNote(REJECTION_TEMPLATES[0]);
   };
 
@@ -94,20 +101,20 @@ export function AdminSellerApplicationsPage({ canManageSellers = true }: { canMa
     if (!rejectingApp) return;
     setWorkingId(rejectingApp.user_id);
     try {
-      await decideSellerApplication(rejectingApp.user_id, "rejected", rejectionNote.trim() || undefined);
-      setApplications((rows) => rows.filter((row) => row.user_id !== rejectingApp.user_id));
-      toast({ title: "Đã từ chối hồ sơ", description: `${rejectingApp.farm_name} - Đã gửi lý do phản hồi cho người bán.` });
+      await decideSellerApplication(rejectingApp.user_id, decisionStatus, rejectionNote.trim() || undefined);
+      setApplications((rows) => rows.map((row) => row.user_id === rejectingApp.user_id ? { ...row, status: decisionStatus, review_note: rejectionNote.trim() } : row));
+      toast({ title: decisionStatus === "needs_update" ? "Đã yêu cầu bổ sung hồ sơ" : decisionStatus === "suspended" ? "Đã tạm khóa gian hàng" : "Đã từ chối hồ sơ", description: `${rejectingApp.farm_name} - Đã gửi phản hồi cho người bán.` });
       setRejectingApp(null);
     } catch (reason) {
       toast({ title: "Không thể từ chối hồ sơ", description: reason instanceof Error ? reason.message : "Vui lòng thử lại.", variant: "destructive" });
     } finally { setWorkingId(null); }
   };
 
-  return <AdminShell canManageSellers={canManageSellers}><main className="space-y-5 p-4 lg:p-8"><header className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-2xl font-bold">Duyệt gian hàng</h1><p className="mt-1 text-sm text-stone-500">Xem thông tin đăng ký và quyết định cho phép gian hàng đăng sản phẩm.</p></div><Button variant="outline" onClick={() => void load()} disabled={loading}><RefreshCw className={`mr-2 size-4 ${loading ? "animate-spin" : ""}`}/>Tải lại</Button></header>
+  return <AdminShell canManageSellers={canManageSellers}><main className="space-y-5 p-4 lg:p-8"><header className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-2xl font-bold">Duyệt gian hàng</h1><p className="mt-1 text-sm text-stone-500">Xem hồ sơ CCCD, chứng từ ATTP và lịch sử quyết định; chỉ duyệt sau khi cả hai nhóm giấy tờ đạt yêu cầu.</p></div><div className="flex gap-2"><select aria-label="Lọc trạng thái hồ sơ" value={statusFilter} onChange={event => setStatusFilter(event.target.value as typeof statusFilter)} className="h-10 rounded-md border bg-white px-3"><option value="pending">Chờ duyệt</option><option value="needs_update">Cần bổ sung</option><option value="approved">Đã duyệt</option><option value="rejected">Từ chối</option><option value="suspended">Tạm khóa</option><option value="all">Tất cả</option></select><Button variant="outline" onClick={() => void load()} disabled={loading}><RefreshCw className={`mr-2 size-4 ${loading ? "animate-spin" : ""}`}/>Tải lại</Button></div></header>
     {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {loading && <p className="text-sm text-stone-500">Đang tải hồ sơ…</p>}
-    {!loading && !error && applications.length === 0 && <p className="rounded-xl border bg-white p-6 text-sm text-stone-500">Hiện không có hồ sơ nào đang chờ duyệt.</p>}
-    <div className="space-y-3">{applications.map((application) => <article key={application.user_id} className="rounded-xl border bg-white p-5"><div className="flex flex-wrap justify-between gap-4"><div><h2 className="text-lg font-bold">{application.farm_name}</h2><p className="mt-1 text-sm text-stone-600">Người đại diện: {application.representative_name}</p><p className="text-sm text-stone-600">{application.email}{application.phone ? ` · ${application.phone}` : ""}</p><p className="mt-1 text-sm text-stone-600">Địa chỉ: {application.farm_address}</p><p className="mt-2 text-xs text-stone-400">Đăng ký lúc {new Date(application.created_at).toLocaleString("vi-VN")}</p></div><Badge className="h-fit bg-amber-100 text-amber-800">Chờ duyệt</Badge></div>
+    {!loading && !error && applications.length === 0 && <p className="rounded-xl border bg-white p-6 text-sm text-stone-500">Không có hồ sơ ở trạng thái này.</p>}
+    <div className="space-y-3">{applications.map((application) => <article key={application.user_id} className="rounded-xl border bg-white p-5"><div className="flex flex-wrap justify-between gap-4"><div><h2 className="text-lg font-bold">{application.farm_name}</h2><p className="mt-1 text-sm text-stone-600">Người đại diện: {application.representative_name}</p><p className="text-sm text-stone-600">{application.email}{application.phone ? ` · ${application.phone}` : ""}</p><p className="mt-1 text-sm text-stone-600">Địa chỉ: {application.farm_address}</p><p className="mt-2 text-xs text-stone-400">Đăng ký lúc {new Date(application.created_at).toLocaleString("vi-VN")}</p></div><Badge className={`h-fit ${application.status === "approved" ? "bg-green-100 text-green-800" : application.status === "rejected" ? "bg-red-100 text-red-800" : application.status === "suspended" ? "bg-stone-200 text-stone-700" : application.status === "needs_update" ? "bg-amber-100 text-amber-900" : "bg-sky-100 text-sky-800"}`}>{sellerStatusLabels[application.status]}</Badge></div>
 
       {/* Thông tin Căn cước công dân (CCCD) */}
       <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4">
@@ -117,7 +124,7 @@ export function AdminSellerApplicationsPage({ canManageSellers = true }: { canMa
         </div>
         <div className="grid sm:grid-cols-2 gap-2 text-sm">
           <p className="text-stone-700">
-            Số CCCD: <b className="font-mono text-base text-stone-900">{application.citizen_id || "Chưa cung cấp"}</b>
+            Số CCCD: <b className="font-mono text-base text-stone-900">{application.citizen_id ? `••••••••${application.citizen_id.slice(-4)}` : "Chưa cung cấp"}</b>
           </p>
           <p className="text-stone-700">
             Ngày cấp: <b>{application.citizen_card_date ? new Date(application.citizen_card_date).toLocaleDateString("vi-VN") : "Chưa cập nhật"}</b>
@@ -169,12 +176,17 @@ export function AdminSellerApplicationsPage({ canManageSellers = true }: { canMa
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button disabled={!canManageSellers || workingId === application.user_id} onClick={() => void decideApprove(application)}>
-          <Check className="mr-2 size-4"/>{workingId === application.user_id ? "Đang lưu…" : "Duyệt gian hàng"}
-        </Button>
-        <Button variant="outline" className="text-red-700 hover:bg-red-50 hover:border-red-300" disabled={!canManageSellers || workingId === application.user_id} onClick={() => openRejectDialog(application)}>
-          <X className="mr-2 size-4"/>Từ chối
-        </Button>
+        {application.status !== "approved" && <Button disabled={!canManageSellers || workingId === application.user_id} onClick={() => void decideApprove(application)}>
+          <Check className="mr-2 size-4"/>{workingId === application.user_id ? "Đang lưu…" : application.status === "suspended" ? "Kích hoạt lại" : "Duyệt gian hàng"}
+        </Button>}
+        {application.status !== "approved" && application.status !== "suspended" && <>
+          <Button variant="outline" className="text-amber-800" disabled={!canManageSellers || workingId === application.user_id} onClick={() => openDecisionDialog(application, "needs_update")}>Yêu cầu bổ sung</Button>
+          <Button variant="outline" className="text-red-700 hover:bg-red-50 hover:border-red-300" disabled={!canManageSellers || workingId === application.user_id} onClick={() => openDecisionDialog(application, "rejected")}>
+            <X className="mr-2 size-4"/>Từ chối
+          </Button>
+        </>}
+        {application.status === "approved" && <Button variant="outline" className="text-red-700" disabled={!canManageSellers || workingId === application.user_id} onClick={() => openDecisionDialog(application, "suspended")}>Tạm khóa</Button>}
+        {application.status === "suspended" && <Button disabled={!canManageSellers || workingId === application.user_id} onClick={() => void decideApprove(application)}>Duyệt hoạt động lại</Button>}
       </div></article>)}</div>
 
     {/* Modal từ chối hồ sơ kèm lý do */}
@@ -183,7 +195,7 @@ export function AdminSellerApplicationsPage({ canManageSellers = true }: { canMa
         <div className="relative max-h-[90vh] max-w-xl w-full rounded-2xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
           <div className="flex items-center justify-between pb-3 border-b">
             <div>
-              <h3 className="font-bold text-stone-900 text-base">Từ chối hồ sơ gian hàng</h3>
+              <h3 className="font-bold text-stone-900 text-base">{decisionStatus === "needs_update" ? "Yêu cầu bổ sung hồ sơ" : decisionStatus === "suspended" ? "Tạm khóa gian hàng" : "Từ chối hồ sơ gian hàng"}</h3>
               <p className="text-xs text-stone-500 mt-0.5">{rejectingApp.farm_name} ({rejectingApp.representative_name})</p>
             </div>
             <button type="button" onClick={() => setRejectingApp(null)} className="rounded-lg p-1.5 hover:bg-stone-100 text-stone-500">
@@ -214,7 +226,7 @@ export function AdminSellerApplicationsPage({ canManageSellers = true }: { canMa
 
             <div>
               <label htmlFor="rejection-text" className="text-xs font-semibold text-stone-700 block mb-1.5">
-                Chi tiết lý do từ chối gửi người bán:
+                Lý do gửi người bán:
               </label>
               <textarea
                 id="rejection-text"
@@ -236,7 +248,7 @@ export function AdminSellerApplicationsPage({ canManageSellers = true }: { canMa
               disabled={workingId === rejectingApp.user_id}
               onClick={() => void confirmRejection()}
             >
-              {workingId === rejectingApp.user_id ? "Đang xử lý…" : "Xác nhận từ chối"}
+              {workingId === rejectingApp.user_id ? "Đang xử lý…" : "Gửi quyết định"}
             </Button>
           </div>
         </div>
@@ -265,7 +277,7 @@ export function AdminSellerApplicationsPage({ canManageSellers = true }: { canMa
   </main></AdminShell>;
 }
 
-export function AdminDashboardPage() {
+export function AdminDashboardPage({ isAdmin = false, canManageSellers = false }: { isAdmin?: boolean; canManageSellers?: boolean } = {}) {
   const { toast } = useToast();
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [orders, setOrders] = useState<AdminOrder[]>([]);
@@ -273,6 +285,8 @@ export function AdminDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [confirmingOrderId, setConfirmingOrderId] = useState<number | null>(null);
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AdminAuditEvent[]>([]);
+  const [auditError, setAuditError] = useState("");
   useEffect(() => {
     let active = true;
     Promise.all([getAdminSummary(), getMyOrders()]).then(([summary, rows]) => {
@@ -280,8 +294,9 @@ export function AdminDashboardPage() {
     }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : "Không tải được số liệu quản trị"); })
       .finally(() => { if (active) setLoading(false); });
     getNotifications().then((result) => { if (active) setNotifications(result.items); }).catch(() => undefined);
+    if (isAdmin) getAdminAuditLog(12).then((rows) => { if (active) setAuditEvents(rows); }).catch((reason: unknown) => { if (active) setAuditError(reason instanceof Error ? reason.message : "Không tải được nhật ký thao tác."); });
     return () => { active = false; };
-  }, []);
+  }, [isAdmin]);
   const confirmTransfer = async (orderId: number) => {
     setConfirmingOrderId(orderId);
     try {
@@ -297,19 +312,24 @@ export function AdminDashboardPage() {
   const readNotification = async (item: UserNotification) => { try { await markNotificationRead(item.id); setNotifications((all)=>all.map((n)=>n.id===item.id?{...n,is_read:true}:n)); } catch {} };
   const readAllNotifications = async () => { try { await markAllNotificationsRead(); setNotifications((all)=>all.map((n)=>({...n,is_read:true}))); } catch {} };
   const cards = [
-    { label: "Doanh thu đơn xử lý", value: formatPrice(Number(stats?.revenue || 0)), icon: DollarSign, tone: "bg-green-50 text-green-700" },
-    { label: "Tổng đơn", value: String(stats?.orders || 0), icon: ClipboardList, tone: "bg-amber-50 text-amber-700" },
-    { label: "Sản phẩm đang bán", value: String(stats?.products || 0), icon: Package, tone: "bg-emerald-50 text-emerald-700" },
-    { label: "Tồn kho", value: String(stats?.inventory_units || 0), icon: Warehouse, tone: "bg-stone-100 text-stone-700" },
-    { label: "Khách hàng", value: String(stats?.customers || 0), icon: Users, tone: "bg-sky-50 text-sky-700" },
+    { label: "Doanh thu đã thanh toán và giao xong", value: formatPrice(Number(stats?.revenue || 0)), icon: DollarSign, tone: "bg-green-50 text-green-700" },
+    { label: "Tổng đơn hàng", value: String(stats?.orders || 0), icon: ClipboardList, tone: "bg-amber-50 text-amber-700" },
+    { label: "Đơn đang xử lý", value: String(stats?.processing_orders || 0), icon: Truck, tone: "bg-sky-50 text-sky-700" },
+    { label: "Gian hàng chờ duyệt", value: String(stats?.pending_sellers || 0), icon: Users, tone: "bg-orange-50 text-orange-700" },
+    { label: "Người bán đã duyệt", value: String(stats?.verified_sellers || 0), icon: Sprout, tone: "bg-emerald-50 text-emerald-700" },
+    { label: "Sản phẩm đang mở bán", value: String(stats?.products || 0), icon: Package, tone: "bg-emerald-50 text-emerald-700" },
+    { label: "Tồn kho đang niêm yết", value: String(stats?.inventory_units || 0), icon: Warehouse, tone: "bg-stone-100 text-stone-700" },
+    { label: "Khiếu nại cần xử lý", value: String(stats?.open_complaints || 0), icon: ClipboardList, tone: "bg-red-50 text-red-700" },
   ];
-  return <AdminShell><main className="space-y-6 p-4 lg:p-8"><header><h1 className="text-2xl font-bold text-stone-900">Tổng quan hệ thống</h1><p className="text-sm text-stone-500">Số liệu trực tiếp từ cơ sở dữ liệu.</p></header>
+  return <AdminShell canManageSellers={canManageSellers}><main className="space-y-6 p-4 lg:p-8"><header><h1 className="text-2xl font-bold text-stone-900">Tổng quan hệ thống</h1><p className="text-sm text-stone-500">Số liệu trực tiếp từ cơ sở dữ liệu.</p></header>
     <AdminOperationQueue />
     {loading && <p className="text-sm text-stone-500">Đang tải…</p>}{error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{cards.map((card) => <section key={card.label} className="rounded-2xl border border-stone-200/90 bg-white p-5 shadow-xs hover:shadow-md transition-shadow"><div className={`mb-3 inline-flex size-10 items-center justify-center rounded-xl ${card.tone}`}><card.icon className="size-5"/></div><div className="text-xl font-bold text-stone-900">{card.value}</div><div className="mt-0.5 text-xs text-stone-500">{card.label}</div></section>)}</div>
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.map((card) => <section key={card.label} className="rounded-2xl border border-stone-200/90 bg-white p-5 shadow-xs hover:shadow-md transition-shadow"><div className={`mb-3 inline-flex size-10 items-center justify-center rounded-xl ${card.tone}`}><card.icon className="size-5"/></div><div className="text-xl font-bold text-stone-900">{card.value}</div><div className="mt-0.5 text-xs text-stone-500">{card.label}</div></section>)}</div>
+    <section className="rounded-2xl border bg-white p-5"><div className="mb-4 flex items-center gap-2"><BarChart3 className="size-5 text-green-700"/><div><h2 className="font-bold">Doanh thu thực nhận theo tháng</h2><p className="text-xs text-stone-500">Đơn đã giao và thanh toán; trừ khoản hoàn theo hồ sơ.</p></div></div>{stats?.revenue_by_month?.length ? <div className="h-72"><ResponsiveContainer width="100%" height="100%"><BarChart data={stats.revenue_by_month}><CartesianGrid strokeDasharray="3 3"/><XAxis dataKey="label" tick={{ fontSize: 11 }}/><YAxis tick={{ fontSize: 11 }} tickFormatter={value => `${Math.round(Number(value) / 1000)}k`}/><Tooltip formatter={value => formatPrice(Number(value))}/><Bar dataKey="revenue" name="Doanh thu" fill="#15803d" radius={[5,5,0,0]}/></BarChart></ResponsiveContainer></div> : <p className="rounded-lg bg-stone-50 p-6 text-center text-sm text-stone-500">Chưa có đơn vừa giao thành công vừa thanh toán trong 12 tháng gần nhất.</p>}</section>
     <div className="grid gap-6 xl:grid-cols-2"><section className="rounded-2xl border bg-white p-5"><h2 className="mb-4 text-lg font-bold">Đơn hàng gần đây</h2>{orders.length === 0 && !loading && <p className="text-sm text-stone-500">Chưa có dữ liệu đơn hàng.</p>}<div className="divide-y">{orders.map((order) => <div key={order.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><div><b>#{order.id} · {order.customer_name}</b><div className="text-xs text-stone-500">{new Date(order.created_at).toLocaleString("vi-VN")}</div></div><div className="flex flex-wrap items-center justify-end gap-2"><Badge>{statusLabel(labels, order.status)}</Badge><b>{formatPrice(Number(order.total))}</b>{order.payment_method === "banking" && order.payment_status === "unpaid" && order.status !== "cancelled" && <Button size="sm" variant="outline" disabled={confirmingOrderId === order.id} onClick={() => void confirmTransfer(order.id)}>{confirmingOrderId === order.id ? "Đang xác nhận…" : "Xác nhận thanh toán"}</Button>}</div></div>)}</div><Button className="mt-4" variant="outline" onClick={() => useNav.getState().navigate("admin-fulfillment")}><Truck className="mr-2 size-4"/>Quản lý đơn</Button></section>
       <section className="rounded-2xl border bg-white p-5"><h2 className="mb-4 text-lg font-bold">Sản phẩm bán chạy</h2>{stats?.topProducts?.length ? stats.topProducts.map((product) => <div key={product.product_name} className="flex justify-between border-b py-3 last:border-0"><span>{product.product_name}</span><b>{product.sold} đã bán</b></div>) : <p className="text-sm text-stone-500">Chưa có dữ liệu bán hàng.</p>}</section></div>
     <section className="rounded-2xl border bg-white p-5"><div className="mb-3 flex items-center justify-between gap-3"><h2 className="text-lg font-bold">Thông báo quản trị</h2>{notifications.some((item)=>!item.is_read)&&<Button variant="outline" size="sm" onClick={()=>void readAllNotifications()}>Đánh dấu tất cả đã đọc</Button>}</div>{notifications.length? <div className="divide-y">{notifications.slice(0,12).map(item=><button key={item.id} onClick={()=>void readNotification(item)} className={`block w-full rounded-lg p-3 text-left ${item.is_read?"":"bg-amber-50"}`}><b className="text-sm">{item.title}</b><p className="text-xs text-stone-600">{item.message}</p><span className="text-[10px] text-stone-400">{new Date(item.created_at).toLocaleString("vi-VN")}</span></button>)}</div>:<p className="text-sm text-stone-500">Chưa có thông báo.</p>}</section>
+    {isAdmin && <section aria-labelledby="admin-audit-title" className="rounded-2xl border bg-white p-5"><div className="mb-3 flex items-center justify-between"><div><h2 id="admin-audit-title" className="text-lg font-bold">Nhật ký thao tác quản trị</h2><p className="text-xs text-stone-500">Theo dõi các thay đổi quan trọng và người thực hiện.</p></div><Button variant="outline" size="sm" onClick={() => void getAdminAuditLog(12).then(setAuditEvents).catch(reason => setAuditError(reason instanceof Error ? reason.message : "Không tải được nhật ký."))}><RefreshCw className="mr-2 size-4"/>Tải lại</Button></div>{auditError ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{auditError} Chạy cập nhật cơ sở dữ liệu để bật nhật ký.</p> : auditEvents.length ? <div className="divide-y">{auditEvents.map(event => <article key={event.id} className="py-3"><div className="flex flex-wrap items-center justify-between gap-2"><b className="text-sm">{event.summary}</b><time className="text-xs text-stone-500">{new Date(event.created_at).toLocaleString("vi-VN")}</time></div><p className="mt-1 text-xs text-stone-500">{event.actor_name || event.actor_email || "Tài khoản đã xóa"}{event.actor_public_id ? ` · ${event.actor_public_id}` : ""} · {event.target_type}{event.target_id ? ` #${event.target_id}` : ""}</p></article>)}</div> : <p className="text-sm text-stone-500">Chưa có thao tác được ghi nhận.</p>}</section>}
   </main></AdminShell>;
 }
 
@@ -328,6 +348,8 @@ function AdminOperationQueue() {
   const tasks: { key: keyof AdminQueue; title: string; page: PageId; shortcut?: string }[] = [
     { key: "seller_apps", title: "Gian hàng chờ duyệt", page: "admin-sellers" },
     { key: "food_safety_certs", title: "Chứng chỉ ATTP chờ duyệt", page: "admin-food-safety" },
+    { key: "product_food_safety_certs", title: "Minh chứng ATTP sản phẩm chờ duyệt", page: "admin-food-safety" },
+    { key: "product_batches_pending", title: "Lô hàng chờ duyệt", page: "admin-food-safety" },
     { key: "pending_orders", title: "Đơn chờ xác nhận", page: "admin-fulfillment", shortcut: "pending" },
     { key: "bank_claims", title: "Chuyển khoản cần đối soát", page: "admin-fulfillment", shortcut: "bank" },
     { key: "complaints", title: "Khiếu nại cần xử lý", page: "admin-operations", shortcut: "disputes" },
@@ -402,7 +424,7 @@ function CodReconciliation({ orderId }: { orderId: number }) {
   </section>;
 }
 
-export function AdminFulfillmentPage({ canViewSummary = true, canReconcileCod = false }: { canViewSummary?: boolean; canReconcileCod?: boolean } = {}) {
+export function AdminFulfillmentPage({ canViewSummary = true, canReconcileCod = false, canOverrideOrders = false }: { canViewSummary?: boolean; canReconcileCod?: boolean; canOverrideOrders?: boolean } = {}) {
   const { toast } = useToast();
   const shortcut = useNav(state => state.selectedSearchQuery);
   const [orderFilter, setOrderFilter] = useState(shortcut === "pending" || shortcut === "bank" ? shortcut : "all");
@@ -424,8 +446,10 @@ export function AdminFulfillmentPage({ canViewSummary = true, canReconcileCod = 
   useEffect(() => { const timer = window.setTimeout(() => { void loadOrders(); }, 0); return () => window.clearTimeout(timer); }, []);
   const moveOrder = async (orderId: number, status: string) => {
     if (busyOrder !== null) return;
+    const reason = window.prompt(`Lý do can thiệp trạng thái đơn #${orderId} (ít nhất 5 ký tự):`)?.trim();
+    if (!reason || reason.length < 5) return;
     setBusyOrder(orderId);
-    try { await updateOrderStatus(orderId, status); toast({ title: "Đã cập nhật trạng thái đơn" }); await loadOrders(); }
+    try { await overrideAdminOrderStatus(orderId, status, reason); toast({ title: "Đã ghi nhận can thiệp đơn hàng" }); await loadOrders(); }
     catch (reason) { toast({ title: "Không thể cập nhật trạng thái", description: reason instanceof Error ? reason.message : "Vui lòng thử lại.", variant: "destructive" }); }
     finally { setBusyOrder(null); }
   };
@@ -442,7 +466,7 @@ export function AdminFulfillmentPage({ canViewSummary = true, canReconcileCod = 
       ? order.status === "pending" && order.payment_method === "banking" && order.payment_status === "unpaid" && !!order.bank_transfer_claimed_at
       : order.status === orderFilter)) &&
     [String(order.id), order.customer_name, order.shipping_address].some(value => value?.toLocaleLowerCase("vi-VN").includes(term)));
-  return <AdminShell canViewSummary={canViewSummary} canManageSellers={canViewSummary}><main className="space-y-5 p-4 lg:p-8"><header><h1 className="text-2xl font-bold">Đơn hàng & giao vận</h1><p className="text-sm text-stone-500">Cập nhật trạng thái đơn trên dữ liệu thực.</p></header>{loading && <p>Đang tải…</p>}{error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+  return <AdminShell canViewSummary={canViewSummary} canManageSellers={canOverrideOrders}><main className="space-y-5 p-4 lg:p-8"><header><h1 className="text-2xl font-bold">Đơn hàng & giao vận</h1><p className="text-sm text-stone-500">Cập nhật trạng thái đơn trên dữ liệu thực.</p></header>{loading && <p>Đang tải…</p>}{error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     <div className="flex flex-wrap items-end gap-3">
       <label className="text-sm">Tìm đơn
         <input value={query} onChange={event => setQuery(event.target.value)} className="mt-1 block rounded-lg border px-3 py-2"
@@ -461,7 +485,7 @@ export function AdminFulfillmentPage({ canViewSummary = true, canReconcileCod = 
     <div className="space-y-3">{visibleOrders.map((order) => {
       const awaitsPayment = ["banking", "vnpay", "momo"].includes(order.payment_method) && order.payment_status !== "paid";
       const next = nextStatus[order.status];
-      return <article key={order.id} className="rounded-xl border bg-white p-5"><div className="flex flex-wrap justify-between gap-3"><div><h2 className="font-bold">Đơn #{order.id} <Badge className="ml-2">{statusLabel(labels, order.status)}</Badge></h2><p className="mt-1 text-sm text-stone-500">{order.customer_name} · {formatShippingAddress(order.shipping_address)}</p><p className="mt-1 text-xs text-stone-500">{statusLabel(PAYMENT_METHOD_LABELS, order.payment_method)} · {order.payment_status === "paid" ? "Đã thanh toán" : order.bank_transfer_claimed_at && order.payment_status === "unpaid" ? "Khách báo đã chuyển · chờ đối soát" : statusLabel(PAYMENT_STATUS_LABELS, order.payment_status)}</p></div><div className="text-right"><b>{formatPrice(Number(order.total))}</b><p className="text-xs text-stone-500">{new Date(order.created_at).toLocaleString("vi-VN")}</p></div></div><div className="my-3 space-y-1 text-sm">{order.items?.map((item, index) => <p key={`${item.product_name}-${index}`}>{item.product_name} × {item.quantity}</p>)}</div><div className="flex flex-wrap gap-2">{order.payment_method === "banking" && order.payment_status === "unpaid" && order.status !== "cancelled" && <Button variant="outline" disabled={busyOrder !== null} onClick={() => void confirmTransfer(order.id)}>Xác nhận đã nhận tiền</Button>}{next && <Button disabled={busyOrder !== null || (awaitsPayment && next !== "cancelled")} onClick={() => moveOrder(order.id, nextStatus[order.status])}>Chuyển trạng thái: {statusLabel(labels, nextStatus[order.status])}</Button>}</div>{next && awaitsPayment && next !== "cancelled" && <p className="mt-2 text-sm text-amber-800">{order.payment_method === "banking" ? "Đối chiếu giao dịch và xác nhận đã nhận tiền để tiếp tục xử lý đơn." : "Chờ thanh toán thành công để tiếp tục xử lý đơn."}</p>}{canReconcileCod && order.payment_method === "cod" && order.status !== "cancelled" && <CodReconciliation orderId={order.id} />}</article>;
+      return <article key={order.id} className="rounded-xl border bg-white p-5"><div className="flex flex-wrap justify-between gap-3"><div><h2 className="font-bold">Đơn #{order.id} <Badge className="ml-2">{statusLabel(labels, order.status)}</Badge></h2><p className="mt-1 text-sm text-stone-500">{order.customer_name} · {formatShippingAddress(order.shipping_address)}</p><p className="mt-1 text-xs text-stone-500">{statusLabel(PAYMENT_METHOD_LABELS, order.payment_method)} · {order.payment_status === "paid" ? "Đã thanh toán" : order.bank_transfer_claimed_at && order.payment_status === "unpaid" ? "Khách báo đã chuyển · chờ đối soát" : statusLabel(PAYMENT_STATUS_LABELS, order.payment_status)}</p></div><div className="text-right"><b>{formatPrice(Number(order.total))}</b><p className="text-xs text-stone-500">{new Date(order.created_at).toLocaleString("vi-VN")}</p></div></div><div className="my-3 space-y-1 text-sm">{order.items?.map((item, index) => <p key={`${item.product_name}-${index}`}>{item.product_name} × {item.quantity}</p>)}</div><div className="flex flex-wrap gap-2">{order.payment_method === "banking" && order.payment_status === "unpaid" && order.status !== "cancelled" && <Button variant="outline" disabled={busyOrder !== null} onClick={() => void confirmTransfer(order.id)}>Xác nhận đã nhận tiền</Button>}{next && canOverrideOrders && <Button variant="outline" disabled={busyOrder !== null || (awaitsPayment && next !== "cancelled")} onClick={() => void moveOrder(order.id, next)}>Can thiệp trạng thái: {statusLabel(labels, next)}</Button>}</div>{next && awaitsPayment && next !== "cancelled" && <p className="mt-2 text-sm text-amber-800">{order.payment_method === "banking" ? "Đối chiếu giao dịch và xác nhận đã nhận tiền để tiếp tục xử lý đơn." : "Chờ thanh toán thành công để tiếp tục xử lý đơn."}</p>}{canOverrideOrders && <p className="mt-2 text-xs text-stone-500">Seller xử lý trạng thái thông thường. Mọi can thiệp quản trị yêu cầu lý do và được lưu nhật ký.</p>}{canReconcileCod && order.payment_method === "cod" && order.status !== "cancelled" && <CodReconciliation orderId={order.id} />}</article>;
     })}</div>
   </main></AdminShell>;
 }
@@ -540,7 +564,7 @@ export function AdminFoodSafetyPage() {
   };
 
   return (
-    <AdminShell>
+    <AdminShell canManageSellers>
       <main className="space-y-5 p-4 lg:p-8">
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -672,8 +696,117 @@ export function AdminFoodSafetyPage() {
           </div>
         )}
 
+        <AdminProductSafetyProofs />
+        <AdminProductBatches />
         <FoodSafetyPreviewModal preview={preview} onClose={() => setPreview(null)} />
       </main>
     </AdminShell>
   );
+}
+
+function AdminProductSafetyProofs() {
+  const { toast } = useToast();
+  const [items, setItems] = useState<AdminProductFoodSafetyCertificate[]>([]);
+  const [filter, setFilter] = useState<"pending" | "verified" | "rejected" | "all">("pending");
+  const [loading, setLoading] = useState(true);
+  const [workingId, setWorkingId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [preview, setPreview] = useState<{ url: string; mimeType: string; title: string } | null>(null);
+
+  const load = async (nextFilter = filter) => {
+    setLoading(true);
+    setError("");
+    try { setItems(await getAdminProductFoodSafetyCertificates(nextFilter)); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Không tải được minh chứng ATTP sản phẩm."); }
+    finally { setLoading(false); }
+  };
+
+  useEffect(() => { const timer = window.setTimeout(() => { void load(filter); }, 0); return () => window.clearTimeout(timer); }, [filter]);
+
+  const openFile = async (item: AdminProductFoodSafetyCertificate) => {
+    setWorkingId(item.id);
+    try {
+      const file = await fetchAdminProductFoodSafetyCertificateBlob(item.id);
+      setPreview({ url: file.url, mimeType: file.mimeType || item.mime_type, title: `${item.product_name} — ${item.file_name}` });
+    } catch (reason) { toast({ title: "Không mở được minh chứng", description: reason instanceof Error ? reason.message : "Vui lòng thử lại.", variant: "destructive" }); }
+    finally { setWorkingId(null); }
+  };
+
+  const review = async (item: AdminProductFoodSafetyCertificate, status: "verified" | "rejected") => {
+    const note = status === "rejected" ? window.prompt(`Lý do từ chối minh chứng của “${item.product_name}”?`, "Tệp chưa rõ hoặc chưa đúng sản phẩm.") : undefined;
+    if (status === "rejected" && (!note || note.trim().length < 3)) return;
+    if (status === "verified" && !window.confirm(`Xác minh minh chứng ATTP cho “${item.product_name}”?`)) return;
+    setWorkingId(item.id);
+    try {
+      await decideAdminProductFoodSafetyCertificate(item.id, status, note?.trim());
+      toast({ title: status === "verified" ? "Đã xác minh minh chứng" : "Đã từ chối minh chứng" });
+      await load(filter);
+    } catch (reason) { toast({ title: "Không cập nhật được minh chứng", description: reason instanceof Error ? reason.message : "Vui lòng thử lại.", variant: "destructive" }); }
+    finally { setWorkingId(null); }
+  };
+
+  return <section className="space-y-4 border-t pt-6">
+    <header className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-xl font-bold">Minh chứng ATTP theo sản phẩm</h2><p className="text-sm text-stone-500">Tệp được gửi riêng cho từng mặt hàng; chỉ hiện đã xác minh sau khi được duyệt.</p></div><Button variant="outline" disabled={loading} onClick={() => void load()}><RefreshCw className={`mr-2 size-4 ${loading ? "animate-spin" : ""}`} />Tải lại</Button></header>
+    <div className="flex flex-wrap gap-2">{([ ["pending", "Chờ duyệt"], ["verified", "Đã xác minh"], ["rejected", "Bị từ chối"], ["all", "Tất cả"] ] as const).map(([value, label]) => <Button key={value} size="sm" variant={filter === value ? "default" : "outline"} onClick={() => setFilter(value)}>{label}</Button>)}</div>
+    {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+    {loading && <p className="text-sm text-stone-500">Đang tải minh chứng…</p>}
+    {!loading && !error && !items.length && <p className="rounded-xl border bg-white p-5 text-sm text-stone-500">Không có minh chứng trong mục này.</p>}
+    <div className="space-y-3">{items.map(item => <article key={item.id} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-white p-4">
+      <div className="min-w-56 flex-1"><div className="flex flex-wrap items-center gap-2"><b>{item.product_name}</b><Badge className={item.status === "verified" ? "bg-green-100 text-green-800" : item.status === "rejected" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-900"}>{item.status === "verified" ? "Đã xác minh" : item.status === "rejected" ? "Bị từ chối" : "Chờ duyệt"}</Badge></div><p className="text-sm text-stone-600">{item.farm_name || "Gian hàng"} · {item.representative_name} · {item.public_id}</p><p className="text-xs text-stone-500">{item.file_name} · {(item.file_size / 1024).toFixed(0)} KB · {new Date(item.updated_at).toLocaleString("vi-VN")}</p>{item.review_note && <p className="mt-1 text-xs text-red-700">Ghi chú: {item.review_note}</p>}</div>
+      <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={workingId === item.id} onClick={() => void openFile(item)}><Eye className="mr-1 size-4" />Xem tệp</Button>{item.status !== "verified" && <Button size="sm" disabled={workingId === item.id} onClick={() => void review(item, "verified")}><Check className="mr-1 size-4" />Xác minh</Button>}{item.status !== "rejected" && <Button size="sm" variant="outline" className="text-red-700" disabled={workingId === item.id} onClick={() => void review(item, "rejected")}><X className="mr-1 size-4" />Từ chối</Button>}</div>
+    </article>)}</div>
+    <FoodSafetyPreviewModal preview={preview} onClose={() => setPreview(null)} />
+  </section>;
+}
+
+function AdminProductBatches() {
+  const { toast } = useToast();
+  const [items, setItems] = useState<AdminProductBatch[]>([]);
+  const [filter, setFilter] = useState<"pending" | "approved" | "rejected" | "recalled" | "expired" | "all">("pending");
+  const [loading, setLoading] = useState(true);
+  const [workingId, setWorkingId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const load = async (nextFilter = filter) => {
+    setLoading(true); setError("");
+    try { setItems(await getAdminProductBatches(nextFilter)); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Không tải được danh sách lô hàng."); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { const timer = window.setTimeout(() => { void load(filter); }, 0); return () => window.clearTimeout(timer); }, [filter]);
+  const act = async (item: AdminProductBatch, status: "approved" | "rejected" | "recalled") => {
+    const note = status === "approved" ? undefined : window.prompt(
+      status === "recalled" ? `Lý do thu hồi lô ${item.batch_code}?` : `Lý do từ chối lô ${item.batch_code}?`,
+      status === "recalled" ? "Phát hiện rủi ro về chất lượng hoặc an toàn." : "Thông tin lô chưa đầy đủ hoặc không khớp.",
+    );
+    if (status !== "approved" && (!note || note.trim().length < 3)) return;
+    if (status === "approved" && !window.confirm(`Duyệt lô ${item.batch_code} của ${item.product_name}? ${item.quantity} ${item.unit} sẽ được cộng vào tồn bán.`)) return;
+    if (status === "recalled" && !window.confirm(`Thu hồi lô ${item.batch_code}? Tồn chưa bán sẽ bị trừ khỏi sản phẩm và QR sẽ hiện cảnh báo thu hồi.`)) return;
+    setWorkingId(item.id);
+    try {
+      await decideAdminProductBatch(item.id, status, note?.trim());
+      toast({ title: status === "approved" ? "Đã duyệt lô hàng" : status === "rejected" ? "Đã từ chối lô" : "Đã thu hồi lô" });
+      await load(filter);
+    } catch (reason) { toast({ title: "Không cập nhật được lô", description: reason instanceof Error ? reason.message : "Vui lòng thử lại.", variant: "destructive" }); }
+    finally { setWorkingId(null); }
+  };
+  const labels: Record<typeof filter, string> = { pending: "Chờ duyệt", approved: "Đã duyệt", rejected: "Bị từ chối", recalled: "Đã thu hồi", expired: "Hết hạn", all: "Tất cả" };
+  const statusLabel = (status: AdminProductBatch["status"]) => ({ pending: "Chờ duyệt", approved: "Đã duyệt", rejected: "Bị từ chối", recalled: "Đã thu hồi", expired: "Hết hạn" })[status];
+  return <section className="space-y-4 border-t pt-6">
+    <header className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-xl font-bold">Duyệt và thu hồi lô hàng</h2><p className="text-sm text-stone-500">Minh chứng ATTP cấp sản phẩm là điều kiện mở bán; hồ sơ lô ghi nhận riêng ngày thu hoạch, hạn dùng và lượng hàng.</p></div><Button variant="outline" disabled={loading} onClick={() => void load()}><RefreshCw className={`mr-2 size-4 ${loading ? "animate-spin" : ""}`} />Tải lại</Button></header>
+    <div className="flex flex-wrap gap-2">{(["pending", "approved", "rejected", "recalled", "expired", "all"] as const).map(value => <Button key={value} size="sm" variant={filter === value ? "default" : "outline"} onClick={() => setFilter(value)}>{labels[value]}</Button>)}</div>
+    {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+    {loading && <p className="text-sm text-stone-500">Đang tải lô hàng…</p>}
+    {!loading && !error && !items.length && <p className="rounded-xl border bg-white p-5 text-sm text-stone-500">Không có lô hàng trong trạng thái này.</p>}
+    <div className="space-y-3">{items.map(item => <article key={item.id} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-white p-4">
+      <div className="min-w-60 flex-1"><div className="flex flex-wrap items-center gap-2"><b>{item.product_name}</b><Badge className={item.status === "approved" ? "bg-green-100 text-green-800" : item.status === "pending" ? "bg-amber-100 text-amber-900" : "bg-red-100 text-red-800"}>{statusLabel(item.status)}</Badge></div>
+        <p className="text-sm text-stone-600">{item.farm_name || "Gian hàng"} · {item.seller_name || "Người bán"}{item.seller_public_id ? ` · ${item.seller_public_id}` : ""}</p>
+        <p className="text-xs text-stone-500">Mã lô {item.batch_code} · Thu hoạch {String(item.harvest_date).slice(0, 10)}{item.expiry_date ? ` · Hạn dùng ${String(item.expiry_date).slice(0, 10)}` : " · Không khai báo hạn dùng"}</p>
+        <p className="text-xs text-stone-600">Số lượng nhận {Number(item.quantity).toLocaleString("vi-VN")} {item.unit} · Còn trong lô {Number(item.remaining_quantity).toLocaleString("vi-VN")} {item.unit} · Tồn sản phẩm {Number(item.product_stock).toLocaleString("vi-VN")} {item.unit}</p>
+        <p className={`text-xs ${item.product_food_safety_status === "verified" ? "text-green-700" : "text-amber-800"}`}>Minh chứng ATTP sản phẩm · {item.product_food_safety_status === "verified" ? "Đã xác minh" : "Chưa được xác minh"}</p>
+        {(item.region || item.quality_standard || item.storage_condition) && <p className="text-xs text-stone-500">{[item.region, item.quality_standard, item.storage_condition].filter(Boolean).join(" · ")}</p>}
+        {item.review_note && <p className="mt-1 text-xs text-red-700">Ghi chú · {item.review_note}</p>}
+      </div>
+      <div className="flex flex-wrap gap-2">{item.status === "pending" && <><Button size="sm" disabled={workingId === item.id} onClick={() => void act(item, "approved")}><Check className="mr-1 size-4" />Duyệt lô</Button><Button size="sm" variant="outline" className="text-red-700" disabled={workingId === item.id} onClick={() => void act(item, "rejected")}><X className="mr-1 size-4" />Từ chối</Button></>}{item.status === "approved" && <Button size="sm" variant="outline" className="text-red-700" disabled={workingId === item.id} onClick={() => void act(item, "recalled")}><X className="mr-1 size-4" />Thu hồi</Button>}</div>
+    </article>)}</div>
+  </section>;
 }

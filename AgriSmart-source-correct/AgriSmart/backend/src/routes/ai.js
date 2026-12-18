@@ -3,10 +3,18 @@ const { auth, allowRoles } = require('../middleware');
 const pool = require('../db');
 const AppError = require('../lib/AppError');
 const { parseOptionalJpeg } = require('../lib/jpeg');
+const { publicFoodSafetyEligibility } = require('../lib/productFoodSafety');
 const asyncHandler = require('../lib/asyncHandler');
 const { generateText, configuredModel } = require('../services/gemini');
+const { analyzeProduct } = require('../services/productAnalysis');
 
-const aiUrl = () => String(process.env.AI_SERVICE_URL || 'http://localhost:8001').replace(/\/$/, '');
+function normalizeProductText(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLocaleLowerCase('vi-VN');
+}
+
+function isStockQuestion(value) {
+  return /(ton kho|con bao nhieu|con lai bao nhieu|so luong.*(con|kho)|con hang|hang con khong)/i.test(normalizeProductText(value));
+}
 
 const buyerSkillInstructions = new Map([
   ['find', 'Xác định loại nông sản, vùng hoặc mức giá khách đang tìm. Đối chiếu danh mục, ưu tiên hàng còn tồn và liệt kê tên, giá theo đơn vị, xuất xứ nếu có. Nếu thiếu tiêu chí quan trọng, hỏi một câu làm rõ.'],
@@ -36,14 +44,39 @@ router.post('/buyer-answer', auth(false), asyncHandler(async (req, res) => {
   const products = [];
   if (ids.length) {
     const [rows] = await pool.query(`SELECT p.id,p.name,p.description,p.price,p.unit,p.origin,p.region,p.harvest_date,p.certification,p.traceability_code,p.storage_condition,p.stock
-      FROM products p WHERE p.id IN (${ids.map(() => '?').join(',')}) AND p.is_active=1
+      FROM products p WHERE p.id IN (${ids.map(() => '?').join(',')}) AND p.is_active=1 AND ${publicFoodSafetyEligibility('p')}
       AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id=p.seller_id AND sp.status='approved'))`, ids);
     products.push(...rows);
   }
   if (!products.length) {
     const [rows] = await pool.query(`SELECT p.id,p.name,p.description,p.price,p.unit,p.origin,p.region,p.harvest_date,p.certification,p.storage_condition,p.stock
-      FROM products p WHERE p.is_active=1 ORDER BY p.id DESC LIMIT 10`);
-    products.push(...rows);
+      FROM products p WHERE p.is_active=1 AND ${publicFoodSafetyEligibility('p')} AND p.variant_parent_id IS NULL
+      AND (p.seller_id IS NULL OR EXISTS (
+        SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id=sp.user_id AND shop_user.role='seller'
+        WHERE sp.user_id=p.seller_id AND sp.status='approved'
+      )) ORDER BY p.id DESC LIMIT 500`);
+    const queryText = normalizeProductText(question);
+    const queryTokens = new Set(queryText.split(/[^a-z0-9]+/).filter((token) => token.length > 1));
+    const ranked = rows.map((product) => {
+      const name = normalizeProductText(product.name);
+      const nameTokens = name.split(/[^a-z0-9]+/).filter((token) => token.length > 1);
+      const matches = nameTokens.filter((token) => queryTokens.has(token)).length;
+      return { product, score: queryText.includes(name) ? 1000 + name.length : matches / Math.max(nameTokens.length, 1) };
+    }).sort((a, b) => b.score - a.score || Number(b.product.stock) - Number(a.product.stock));
+    const exactStockMatch = isStockQuestion(question)
+      ? ranked.find(({ product }) => queryText.includes(normalizeProductText(product.name)))?.product
+      : null;
+    if (exactStockMatch) {
+      const stock = Number(exactStockMatch.stock);
+      const price = new Intl.NumberFormat('vi-VN').format(Number(exactStockMatch.price));
+      const stockText = stock > 0 ? `hiện còn ${stock} ${exactStockMatch.unit}` : 'hiện đã hết hàng (tồn kho 0)';
+      return res.json({
+        text: `Dạ, **${exactStockMatch.name}** hiện ${stockText}. Giá đang niêm yết là **${price} ₫/${exactStockMatch.unit}**. Bạn có thể xem sản phẩm trên trang Sản phẩm để đặt mua nhé!`,
+        model: 'database-stock-lookup',
+        disclaimer: 'Tồn kho và giá lấy trực tiếp từ dữ liệu sản phẩm hiện tại của AgriSmart.',
+      });
+    }
+    products.push(...ranked.slice(0, 30).map(({ product }) => product));
   }
   const systemInstruction = `Bạn là AgriSmart AI, trợ lý tư vấn khách hàng thông minh được tích hợp trên website thương mại điện tử nông sản AgriSmart.
 
@@ -157,7 +190,7 @@ router.post('/buyer-image-search', asyncHandler(async (req, res) => {
   const patterns = terms.flatMap(term => [`%${term}%`, `%${term}%`]);
   const [rows] = await pool.query(
     `SELECT p.id FROM products p LEFT JOIN categories c ON c.id=p.category_id
-     WHERE p.is_active=1 AND p.stock>0
+     WHERE p.is_active=1 AND ${publicFoodSafetyEligibility('p')} AND p.stock>0
      AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id=p.seller_id AND sp.status='approved'))
      AND (${where}) ORDER BY p.created_at DESC LIMIT 50`, patterns,
   );
@@ -166,14 +199,12 @@ router.post('/buyer-image-search', asyncHandler(async (req, res) => {
 
 router.get('/health', asyncHandler(async (_req, res) => {
   const geminiConfigured = Boolean(String(process.env.GEMINI_API_KEY || '').trim());
-  try {
-    const response = await fetch(`${aiUrl()}/health`, { signal: AbortSignal.timeout(2500) });
-    if (!response.ok) return res.json({ available: false, engine: null, geminiConfigured, geminiModel: geminiConfigured ? configuredModel() : null });
-    const service = await response.json();
-    return res.json({ available: true, engine: service.engine || 'unknown', geminiConfigured, geminiModel: geminiConfigured ? configuredModel() : null });
-  } catch {
-    return res.json({ available: false, engine: null, geminiConfigured, geminiModel: geminiConfigured ? configuredModel() : null });
-  }
+  res.json({
+    available: true,
+    engine: 'explainable-rules-v2',
+    geminiConfigured,
+    geminiModel: geminiConfigured ? configuredModel() : null,
+  });
 }));
 
 router.post('/generate-draft', auth(), allowRoles('seller'), asyncHandler(async (req, res) => {
@@ -219,17 +250,7 @@ router.post('/analyze-product', auth(), allowRoles('seller'), asyncHandler(async
       // If the model is unavailable or returns invalid JSON, use the existing deterministic checker.
     }
   }
-  let response;
-  try {
-    response = await fetch(`${aiUrl()}/analyze-product`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req.body), signal: AbortSignal.timeout(6000),
-    });
-  } catch {
-    throw new AppError(503, 'Dịch vụ trợ lý sản phẩm chưa sẵn sàng. Hãy kiểm tra AI service.');
-  }
-  if (!response.ok) throw new AppError(502, 'Dịch vụ trợ lý sản phẩm trả về lỗi.');
-  res.json(await response.json());
+  res.json(analyzeProduct(req.body));
 }));
 
 module.exports = router;

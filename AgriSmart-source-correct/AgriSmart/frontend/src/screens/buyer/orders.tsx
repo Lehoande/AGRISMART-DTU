@@ -7,16 +7,17 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { BuyerHeader } from "@/components/agri/buyer-header";
+import { BuyerSellerChatButton } from "@/components/agri/buyer-seller-chat";
 import { DeliveryJourneyMap, type DeliveryOrigin } from "@/components/agri/delivery-journey-map";
 import { useToast } from "@/hooks/use-toast";
 import { useNav } from "@/lib/nav-store";
 import { formatPrice } from "@/lib/agri-data";
 import { useCart } from "@/lib/cart-store";
 import { mapApiProduct } from "@/lib/product-mapper";
-import { cancelOrder, getApiProduct, getBuyerPoints, getBuyerShipments, type BuyerPoints, type BuyerShipment, deleteMyReview, getMyOrders, getMyProductReview, getOrderDetail, startPayment, submitReview } from "@/lib/api-client";
+import { cancelOrder, getApiProduct, getBuyerPoints, getBuyerStats, getBuyerShipments, type BuyerPoints, type BuyerShipment, type BuyerStats, deleteMyReview, getMyOrders, getMyProductReview, getOrderDetail, startPayment, submitReview } from "@/lib/api-client";
 import { ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, statusLabel } from "@/lib/status-labels";
 
-type OrderItem = { product_id: number; product_name: string; unit_price: number; quantity: number; image_url?: string | null };
+type OrderItem = { product_id: number; product_name: string; unit_price: number; quantity: number; image_url?: string | null; seller_id?: number | null; seller_name?: string | null; batches?: Array<{ batch_code: string; harvest_date?: string; expiry_date?: string | null; quantity: number }> };
 type Order = { id: number; status: string; total: number; payment_method: string; payment_status: string; bank_transfer_claimed_at?: string | null; cancellation_reason?: string | null; created_at: string; shipping_address?: string | null; delivery_origins?: DeliveryOrigin[]; items: OrderItem[]; history?: Array<{ from_status: string | null; to_status: string; created_at: string }> };
 const STATUS_LABELS = ORDER_STATUS_LABELS;
 const money = (value: number | string) => formatPrice(Number(value || 0));
@@ -49,6 +50,7 @@ export function BuyerOrdersPage() {
   const [error, setError] = useState("");
   const [reordering, setReordering] = useState<number | null>(null);
   const [points, setPoints] = useState<BuyerPoints | null>(null);
+  const [buyerStats, setBuyerStats] = useState<BuyerStats | null>(null);
   const [pointsOpen, setPointsOpen] = useState(false);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Order | null>(null);
@@ -58,6 +60,7 @@ export function BuyerOrdersPage() {
   useEffect(() => {
     let active = true;
     void getBuyerPoints().then(row => { if (active) setPoints(row); }).catch(() => {});
+    void getBuyerStats().then(row => { if (active) setBuyerStats(row); }).catch(() => {});
     getMyOrders("buyer").then((rows) => { if (active) setOrders(rows as Order[]); })
       .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : "Không tải được đơn hàng"); })
       .finally(() => { if (active) setLoading(false); });
@@ -130,6 +133,11 @@ export function BuyerOrdersPage() {
     </Dialog>
     <div className="mb-6 flex items-center gap-2 text-xs text-stone-500"><button onClick={() => navigate("buyer-home")}><HomeIcon className="mr-1 inline size-3.5" />Trang chủ</button><ChevronRight className="size-3" /><span className="font-semibold text-stone-900">Đơn hàng</span></div>
     <h1 className="mb-1 text-3xl font-bold">Đơn hàng của tôi</h1><p className="mb-6 text-sm text-stone-500">Dữ liệu và trạng thái lấy từ hệ thống đơn hàng.</p>
+    {buyerStats && <section className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Thống kê mua hàng">
+      {[['Tổng đơn', buyerStats.orders], ['Đã hoàn tất', buyerStats.completed_orders], ['Đang giao', buyerStats.shipping_orders], ['Đã chi (đơn đã giao và thanh toán)', money(buyerStats.total_spent)]].map(([label, value]) => <div key={String(label)} className="rounded-xl border bg-white p-4"><p className="text-xs text-stone-500">{label}</p><b className="mt-1 block text-lg text-green-800">{value}</b></div>)}
+      <div className="rounded-xl border bg-white p-4 sm:col-span-2 lg:col-span-4"><h2 className="mb-3 font-semibold">Chi tiêu theo tháng</h2>{buyerStats.monthly.length ? <div className="space-y-2">{buyerStats.monthly.slice(-6).map(row => { const max = Math.max(...buyerStats.monthly.map(item => item.spent), 1); return <div key={row.label} className="grid grid-cols-[5rem_1fr_auto] items-center gap-3 text-xs"><span>{row.label}</span><div className="h-2 overflow-hidden rounded-full bg-stone-100"><div className="h-full rounded-full bg-green-600" style={{ width: `${Math.max(0, Math.min(100, row.spent / max * 100))}%` }} /></div><b>{money(row.spent)}</b></div>; })}</div> : <p className="text-sm text-stone-500">Chưa có đơn hàng đã giao và thanh toán để thống kê.</p>}</div>
+      <div className="rounded-xl border bg-white p-4 sm:col-span-2 lg:col-span-4"><h2 className="mb-2 font-semibold">Danh mục đã mua</h2>{buyerStats.top_categories.length ? <div className="flex flex-wrap gap-2">{buyerStats.top_categories.map(row => <Badge key={row.category_name} variant="outline">{row.category_name} · {row.units} sản phẩm</Badge>)}</div> : <p className="text-sm text-stone-500">Chưa có đơn hoàn tất để thống kê danh mục.</p>}</div>
+    </section>}
     {!!points && <section className="mb-5 rounded-xl border bg-white p-4">
       <div className="flex items-center justify-between gap-3"><b>Điểm AgriSmart · {points.balance} điểm</b>
         <Button variant="outline" size="sm" onClick={() => setPointsOpen(value => !value)}>{pointsOpen ? "Đóng lịch sử" : "Lịch sử điểm"}</Button>
@@ -147,8 +155,8 @@ export function BuyerOrdersPage() {
     {!loading && !error && orders.length === 0 && <p className="rounded-xl bg-white p-6 text-stone-500">Bạn chưa có đơn hàng.</p>}
     <div className="space-y-4">{orders.map((order) => <article key={order.id} className="rounded-2xl border border-stone-200 bg-white p-5">
       <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="font-bold">Đơn #{order.id} <Badge className="ml-2">{statusLabel(STATUS_LABELS, order.status)}</Badge></div><div className="mt-1 text-xs text-stone-500">{date(order.created_at)} · {statusLabel(PAYMENT_METHOD_LABELS, order.payment_method)} · {order.status === "cancelled" && order.payment_status === "paid" ? "Chờ hoàn tiền" : statusLabel(PAYMENT_STATUS_LABELS, order.payment_status)}</div>{order.status === "cancelled" && order.cancellation_reason && <p className="mt-1 text-xs text-stone-600">Lý do hủy · {order.cancellation_reason}</p>}{order.status !== "cancelled" && order.payment_method === "banking" && order.payment_status === "unpaid" && order.bank_transfer_claimed_at && <p className="mt-1 text-xs font-medium text-amber-700">Bạn đã báo chuyển khoản · Đang chờ đối soát</p>}</div><div className="text-right font-bold text-green-700">{money(order.total)}</div></div>
-      <div className="my-4 space-y-2">{(order.items || []).map((item) => <div key={item.product_id} className="flex items-center gap-3 rounded-lg bg-stone-50 p-2"><img className="size-12 rounded object-cover" src={item.image_url || "/logo.svg"} alt=""/><div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{item.product_name}</div><div className="text-xs text-stone-500">{item.quantity} × {money(item.unit_price)}</div></div></div>)}</div>
-      <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => navigate("buyer-order-tracking", { orderId: String(order.id) })}><Truck className="mr-1 size-4"/>Theo dõi</Button>{order.payment_status !== "paid" && order.status === "pending" && ["vnpay", "momo"].includes(order.payment_method) && <Button size="sm" onClick={() => void retryPayment(order)}><CreditCard className="mr-1 size-4"/>Thanh toán lại</Button>}{order.status === "completed" && <Button variant="outline" size="sm" onClick={() => navigate("buyer-review", { orderId: String(order.id) })}><Star className="mr-1 size-4"/>Đánh giá</Button>}{order.status === "pending" && <Button variant="outline" size="sm" disabled={cancellingId !== null} onClick={() => { setCancelChoice(""); setCancelDetails(""); setCancelTarget(order); }}>{cancellingId === order.id ? "Đang hủy…" : "Hủy đơn"}</Button>}{["completed", "cancelled"].includes(order.status) && <Button variant="outline" size="sm"
+      <div className="my-4 space-y-2">{(order.items || []).map((item) => <div key={item.product_id} className="flex items-center gap-3 rounded-lg bg-stone-50 p-2"><img className="size-12 rounded object-cover" src={item.image_url || "/logo.svg"} alt=""/><div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{item.product_name}</div><div className="text-xs text-stone-500">{item.quantity} × {money(item.unit_price)}</div>{!!item.batches?.length && <div className="mt-1 text-xs text-green-800">Lô truy xuất · {item.batches.map(batch => `${batch.batch_code} (${batch.quantity})`).join(", ")}</div>}</div></div>)}</div>
+      <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => navigate("buyer-order-tracking", { orderId: String(order.id) })}><Truck className="mr-1 size-4"/>Theo dõi</Button>{Array.from(new Map((order.items || []).filter(item => item.seller_id).map(item => [Number(item.seller_id), { id: Number(item.seller_id), name: item.seller_name || "người bán" }])).values()).map(seller => <BuyerSellerChatButton key={seller.id} size="sm" variant="outline" orderId={order.id} sellerId={seller.id}>Nhắn {seller.name}</BuyerSellerChatButton>)}{order.payment_status !== "paid" && order.status === "pending" && ["vnpay", "momo"].includes(order.payment_method) && <Button size="sm" onClick={() => void retryPayment(order)}><CreditCard className="mr-1 size-4"/>Thanh toán lại</Button>}{order.status === "completed" && <Button variant="outline" size="sm" onClick={() => navigate("buyer-review", { orderId: String(order.id) })}><Star className="mr-1 size-4"/>Đánh giá</Button>}{order.status === "pending" && <Button variant="outline" size="sm" disabled={cancellingId !== null} onClick={() => { setCancelChoice(""); setCancelDetails(""); setCancelTarget(order); }}>{cancellingId === order.id ? "Đang hủy…" : "Hủy đơn"}</Button>}{["completed", "cancelled"].includes(order.status) && <Button variant="outline" size="sm"
         disabled={reordering !== null} onClick={() => void reorder(order)}>{reordering === order.id ? "Đang kiểm tra…" : "Mua lại"}</Button>}<Button variant="outline" size="sm" onClick={() => navigate("buyer-complaint", { orderId: String(order.id) })}>Hỗ trợ đơn hàng</Button></div>
     </article>)}</div>
   </main></div>;
@@ -205,7 +213,7 @@ export function BuyerOrderTrackingPage() {
         </div>)}
       </section>
       <section className="rounded-2xl border bg-white p-6"><h2 className="mb-4 text-lg font-bold">Lịch sử trạng thái</h2>{order.history?.length ? <ol className="space-y-4">{order.history.map((entry, i) => <li key={`${entry.to_status}-${i}`} className="flex items-start gap-3"><div className="mt-1 rounded-full bg-green-100 p-2"><CheckCircle2 className="size-4 text-green-700"/></div><div><div className="font-semibold">{STATUS_LABELS[entry.to_status] || entry.to_status}</div><div className="text-xs text-stone-500">{date(entry.created_at)}</div></div></li>)}</ol> : <p className="text-sm text-stone-500"><Clock className="mr-2 inline size-4"/>Chưa có lịch sử cập nhật.</p>}</section>
-      <section className="rounded-2xl border bg-white p-6"><h2 className="mb-4 text-lg font-bold">Sản phẩm</h2>{order.items?.map((item) => <div key={item.product_id} className="flex items-center gap-3 border-b py-3 last:border-0"><Package className="size-5 text-stone-400"/><span className="flex-1">{item.product_name} × {item.quantity}</span><b>{money(item.unit_price * item.quantity)}</b></div>)}</section></>}
+      <section className="rounded-2xl border bg-white p-6"><h2 className="mb-4 text-lg font-bold">Sản phẩm</h2>{order.items?.map((item) => <div key={item.product_id} className="flex items-start gap-3 border-b py-3 last:border-0"><Package className="mt-1 size-5 text-stone-400"/><div className="flex-1"><div>{item.product_name} × {item.quantity}</div>{!!item.batches?.length && <div className="mt-1 text-xs text-green-800">Lô truy xuất · {item.batches.map(batch => `${batch.batch_code} (${batch.quantity})${batch.harvest_date ? ` · thu hoạch ${String(batch.harvest_date).slice(0, 10)}` : ""}${batch.expiry_date ? ` · hạn ${String(batch.expiry_date).slice(0, 10)}` : ""}`).join("; ")}</div>}</div><b>{money(item.unit_price * item.quantity)}</b></div>)}</section></>}
   </main></div>;
 }
 

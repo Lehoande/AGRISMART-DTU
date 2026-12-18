@@ -144,7 +144,7 @@ router.post('/complete', run(async (req, res) => {
     }
     if (flow.status === 'failed') throw new AppError(401, 'Xác thực bị hủy hoặc tài khoản chưa chia sẻ địa chỉ email.');
     [[account]] = await conn.query(
-      'SELECT u.id,u.name,u.email,u.role,u.role_revision,u.two_factor_enabled FROM users u JOIN social_identities s ON s.user_id=u.id WHERE s.provider=? AND s.subject=? FOR UPDATE',
+      'SELECT u.id,u.name,u.email,u.role,u.role_revision,u.two_factor_enabled,u.is_active FROM users u JOIN social_identities s ON s.user_id=u.id WHERE s.provider=? AND s.subject=? FOR UPDATE',
       [flow.provider, flow.subject],
     );
     if (!account) {
@@ -154,8 +154,9 @@ router.post('/complete', run(async (req, res) => {
       const [user] = await conn.query("INSERT INTO users(name,email,password_hash,role) VALUES(?,?,?,'customer')",
         [flow.name, flow.email, passwordHash]);
       await conn.query('INSERT INTO social_identities (provider,subject,user_id) VALUES (?,?,?)', [flow.provider, flow.subject, user.insertId]);
-      account = { id: user.insertId, name: flow.name, email: flow.email, role: 'customer' };
+      account = { id: user.insertId, name: flow.name, email: flow.email, role: 'customer', is_active: 1 };
     }
+    if (Number(account.is_active) !== 1) throw new AppError(403, 'Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.');
     if (!['customer', 'seller'].includes(account.role)) throw new AppError(403, 'Phương thức này dành cho người mua và người bán.');
     await conn.query('DELETE FROM social_login_flows WHERE state=?', [state]);
     await conn.commit();

@@ -1,4 +1,5 @@
 const cents = value => Math.round(Number(value || 0) * 100);
+const { decryptSensitive } = require('../lib/sensitiveDocuments');
 
 function settlementAmounts(row) {
   const gross = cents(row.gross);
@@ -59,10 +60,10 @@ async function settlementList(db, filters) {
   return rows.map(row => ({
     order_id: Number(row.order_id), seller_id: Number(row.seller_id), seller_name: row.seller_name,
     ...(filters.includeBank ? {
-      bank_account_name: row.bank_account_name || null,
-      bank_name: row.bank_name || null,
-      bank_account_no: row.bank_account_no || null,
-      tax_id: row.tax_id || null,
+      bank_account_name: decryptSensitive(row.bank_account_name) || null,
+      bank_name: decryptSensitive(row.bank_name) || null,
+      bank_account_no: decryptSensitive(row.bank_account_no) || null,
+      tax_id: decryptSensitive(row.tax_id) || null,
     } : {}),
     payment_method: row.payment_method, payout_status: row.payout_status,
     paid_at: row.paid_at, transfer_reference: row.transfer_reference, ...settlementAmounts(row),

@@ -30,7 +30,7 @@ import { Card } from "@/components/ui/card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { SellerLayout } from "@/components/agri/seller-layout";
 import { ReturnStatus, returnIssue } from "@/components/agri/return-status";
-import { getSellerComplaints, respondSellerComplaint, sellerReturnAction, type SellerComplaint, getMyProfile, getSellerReviews, getSellerSummary, logoutApi, type UserProfile, getSellerFoodSafetyCert, uploadSellerFoodSafetyCert, fetchSellerFoodSafetyCertBlob, type SellerFoodSafetyCert } from "@/lib/api-client";
+import { getSellerComplaints, respondSellerComplaint, sellerReturnAction, type SellerComplaint, getMyProfile, getSellerReviews, getSellerSummary, logoutApi, type UserProfile, getSellerFoodSafetyCert, uploadSellerFoodSafetyCert, fetchSellerFoodSafetyCertBlob, type SellerFoodSafetyCert, updateSellerStorefront } from "@/lib/api-client";
 import { FoodSafetyPreviewModal } from "@/components/agri/food-safety-preview-modal";
 import { SecuritySettings } from "@/components/agri/security-settings";
 import { sellerAgreementSections } from "@/lib/seller-agreement";
@@ -123,6 +123,9 @@ export function SellerReviewsPage() {
 type SellerProfileData = {
   farm_name: string;
   farm_address: string;
+  description?: string | null;
+  logo_url?: string | null;
+  cover_image_url?: string | null;
   status: string;
   review_note: string | null;
   citizen_id?: string | null;
@@ -137,12 +140,21 @@ export function SellerProfilePage() {
   const [stats, setStats] = useState<{ products: number; orders: number } | null>(null);
   const [error, setError] = useState("");
   const [showResubmit, setShowResubmit] = useState(false);
+  const [storefront, setStorefront] = useState({ description: "", logo_url: "", cover_image_url: "" });
+  const [storefrontError, setStorefrontError] = useState("");
+  const [storefrontSaved, setStorefrontSaved] = useState("");
+  const [storefrontBusy, setStorefrontBusy] = useState(false);
 
   const loadProfile = async () => {
     try {
       const [user, summary] = await Promise.all([getMyProfile(), getSellerSummary()]);
       setProfile(user);
       setSeller(summary.seller);
+      setStorefront({
+        description: summary.seller?.description || "",
+        logo_url: summary.seller?.logo_url || "",
+        cover_image_url: summary.seller?.cover_image_url || "",
+      });
       setStats({ products: summary.products, orders: summary.orders });
       setError("");
     } catch (reason: unknown) {
@@ -158,6 +170,17 @@ export function SellerProfilePage() {
   const initials = (profile?.name || "?").trim().slice(0, 1).toUpperCase();
   const isApproved = seller ? ["active", "approved"].includes(seller.status) : false;
   const sellerStatusLabel = !seller ? "" : isApproved ? "Đang hoạt động" : seller.status === "pending" ? "Đang chờ admin duyệt" : seller.status === "rejected" ? "Hồ sơ chưa được duyệt" : "Chưa rõ trạng thái";
+  const saveStorefront = async () => {
+    setStorefrontBusy(true); setStorefrontError(""); setStorefrontSaved("");
+    try {
+      const result = await updateSellerStorefront(storefront);
+      setStorefront({ description: result.storefront.description || "", logo_url: result.storefront.logo_url || "", cover_image_url: result.storefront.cover_image_url || "" });
+      setStorefrontSaved(result.message);
+      await loadProfile();
+    } catch (reason) {
+      setStorefrontError(reason instanceof Error ? reason.message : "Chưa lưu được hồ sơ gian hàng.");
+    } finally { setStorefrontBusy(false); }
+  };
   return (
     <SellerLayout>
       <div className="max-w-3xl mx-auto space-y-6">
@@ -187,6 +210,37 @@ export function SellerProfilePage() {
                 </div>
               </div>
             </div>
+          </div>
+        </Card>
+
+        <Card className="space-y-4 p-6">
+          <div>
+            <h3 className="font-bold">Hồ sơ công khai gian hàng</h3>
+            <p className="mt-1 text-sm text-stone-500">Mô tả, logo và ảnh bìa giúp người mua nhận diện cửa hàng. Thay đổi các nội dung này không làm thay đổi trạng thái duyệt người bán.</p>
+          </div>
+          {storefrontError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{storefrontError}</p>}
+          {storefrontSaved && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-800">{storefrontSaved}</p>}
+          <div className="space-y-2">
+            <Label htmlFor="storefront-description">Giới thiệu cửa hàng</Label>
+            <textarea id="storefront-description" value={storefront.description} maxLength={1000}
+              onChange={event => setStorefront(value => ({ ...value, description: event.target.value }))}
+              placeholder="Mô tả nông sản và cách cửa hàng thu hoạch, bảo quản…"
+              className="min-h-24 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+            <p className="text-right text-xs text-stone-500">{storefront.description.length}/1000</p>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2"><Label htmlFor="storefront-logo">Liên kết HTTPS đến logo</Label>
+              <Input id="storefront-logo" type="url" inputMode="url" maxLength={1000} value={storefront.logo_url}
+                onChange={event => setStorefront(value => ({ ...value, logo_url: event.target.value }))} placeholder="https://…" />
+            </div>
+            <div className="space-y-2"><Label htmlFor="storefront-cover">Liên kết HTTPS đến ảnh bìa</Label>
+              <Input id="storefront-cover" type="url" inputMode="url" maxLength={1000} value={storefront.cover_image_url}
+                onChange={event => setStorefront(value => ({ ...value, cover_image_url: event.target.value }))} placeholder="https://…" />
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <Button disabled={storefrontBusy} onClick={() => void saveStorefront()}>{storefrontBusy ? "Đang lưu…" : "Lưu hồ sơ gian hàng"}</Button>
+            {storefront.logo_url && <img src={storefront.logo_url} alt="Xem trước logo gian hàng" className="size-11 rounded-full border object-cover" onError={event => { event.currentTarget.style.display = "none"; }} />}
           </div>
         </Card>
 
@@ -329,6 +383,12 @@ const CERT_MAX_BYTES = 5 * 1024 * 1024;
 
 function FoodSafetyCertCard() {
   const [cert, setCert] = useState<SellerFoodSafetyCert | null>(null);
+  const [documentKind, setDocumentKind] = useState<"certificate" | "exemption">("certificate");
+  const [certificateNumber, setCertificateNumber] = useState("");
+  const [issuedBy, setIssuedBy] = useState("");
+  const [issuedAt, setIssuedAt] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
+  const [exemptionBasis, setExemptionBasis] = useState("");
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [openingPreview, setOpeningPreview] = useState(false);
@@ -339,7 +399,16 @@ function FoodSafetyCertCard() {
   const loadCert = async () => {
     setLoading(true);
     try {
-      setCert(await getSellerFoodSafetyCert());
+      const current = await getSellerFoodSafetyCert();
+      setCert(current);
+      if (current) {
+        setDocumentKind(current.document_kind || "certificate");
+        setCertificateNumber(current.certificate_number || "");
+        setIssuedBy(current.issued_by || "");
+        setIssuedAt(current.issued_at?.slice(0, 10) || "");
+        setExpiresAt(current.expires_at?.slice(0, 10) || "");
+        setExemptionBasis(current.exemption_basis || "");
+      }
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Không tải được chứng chỉ an toàn thực phẩm.");
@@ -368,15 +437,30 @@ function FoodSafetyCertCard() {
       setError("Dung lượng tệp tối đa là 5 MB.");
       return;
     }
+    if (documentKind === "certificate" && (!certificateNumber.trim() || !issuedBy.trim() || !issuedAt)) {
+      setError("Nhập số giấy chứng nhận, cơ quan cấp và ngày cấp trước khi tải tệp.");
+      return;
+    }
+    if (documentKind === "exemption" && exemptionBasis.trim().length < 10) {
+      setError("Nêu căn cứ miễn giấy chứng nhận (ít nhất 10 ký tự) trước khi tải tài liệu.");
+      return;
+    }
 
     setUploading(true);
     const reader = new FileReader();
     reader.onload = async () => {
       try {
         const result = typeof reader.result === "string" ? reader.result : "";
-        const saved = await uploadSellerFoodSafetyCert(result, file.name);
+        const saved = await uploadSellerFoodSafetyCert(result, file.name, {
+          document_kind: documentKind,
+          certificate_number: certificateNumber.trim(),
+          issued_by: issuedBy.trim(),
+          issued_at: issuedAt,
+          expires_at: expiresAt,
+          exemption_basis: exemptionBasis.trim(),
+        });
         setCert(saved);
-        setSuccess("Đã tải lên chứng chỉ thành công và đang chờ quản trị viên xét duyệt.");
+        setSuccess("Đã tải hồ sơ ATTP lên và đang chờ quản trị viên xét duyệt.");
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : "Không thể tải lên chứng chỉ.");
       } finally {
@@ -413,8 +497,8 @@ function FoodSafetyCertCard() {
               <ShieldCheck className="size-5" />
             </div>
             <div>
-              <h3 className="font-bold text-base">Chứng chỉ An toàn thực phẩm</h3>
-              <p className="text-xs text-stone-500">Hỗ trợ ảnh (JPG, PNG, WebP) hoặc PDF, tối đa 5 MB</p>
+              <h3 className="font-bold text-base">Hồ sơ An toàn thực phẩm</h3>
+              <p className="text-xs text-stone-500">Tải chứng nhận thật hoặc tài liệu chứng minh căn cứ miễn, tối đa 5 MB</p>
             </div>
           </div>
 
@@ -449,10 +533,12 @@ function FoodSafetyCertCard() {
             {cert ? (
               <div className="rounded-xl border border-stone-200 bg-stone-50 p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-1 text-sm">
-                  <div className="font-semibold text-stone-900">{cert.file_name}</div>
+                  <div className="font-semibold text-stone-900">{cert.document_kind === "exemption" ? "Hồ sơ căn cứ miễn" : cert.file_name}</div>
                   <div className="text-xs text-stone-500">
                     {(cert.file_size / 1024).toFixed(0)} KB · Cập nhật lúc {new Date(cert.updated_at).toLocaleString("vi-VN")}
                   </div>
+                  {cert.document_kind === "certificate" && <div className="text-xs text-stone-600">Số {cert.certificate_number || "—"} · Cơ quan cấp {cert.issued_by || "—"} · Hết hạn {cert.expires_at ? new Date(cert.expires_at).toLocaleDateString("vi-VN") : "không khai báo"}</div>}
+                  {cert.document_kind === "exemption" && <div className="text-xs text-stone-600">Căn cứ miễn: {cert.exemption_basis || "—"}</div>}
                 </div>
                 <Button type="button" size="sm" variant="outline" disabled={openingPreview} onClick={() => void openPreview()}>
                   {openingPreview ? "Đang mở…" : "Xem chứng chỉ"}
@@ -463,6 +549,20 @@ function FoodSafetyCertCard() {
             )}
 
             <div className="flex flex-wrap items-center gap-3">
+              <div className="grid w-full gap-3 rounded-xl border bg-white p-4 sm:grid-cols-2">
+                <label className="grid gap-1 text-sm font-medium sm:col-span-2">Loại hồ sơ
+                  <select value={documentKind} disabled={uploading} onChange={event => setDocumentKind(event.target.value as "certificate" | "exemption")} className="h-10 rounded-md border bg-white px-3">
+                    <option value="certificate">Giấy chứng nhận ATTP</option>
+                    <option value="exemption">Tài liệu chứng minh thuộc diện miễn</option>
+                  </select>
+                </label>
+                {documentKind === "certificate" ? <>
+                  <label className="grid gap-1 text-sm">Số giấy chứng nhận<input value={certificateNumber} maxLength={120} onChange={event => setCertificateNumber(event.target.value)} className="h-10 rounded-md border px-3" /></label>
+                  <label className="grid gap-1 text-sm">Cơ quan cấp<input value={issuedBy} maxLength={180} onChange={event => setIssuedBy(event.target.value)} className="h-10 rounded-md border px-3" /></label>
+                  <label className="grid gap-1 text-sm">Ngày cấp<input type="date" value={issuedAt} onChange={event => setIssuedAt(event.target.value)} className="h-10 rounded-md border px-3" /></label>
+                  <label className="grid gap-1 text-sm">Ngày hết hạn (nếu có)<input type="date" value={expiresAt} min={issuedAt || undefined} onChange={event => setExpiresAt(event.target.value)} className="h-10 rounded-md border px-3" /></label>
+                </> : <label className="grid gap-1 text-sm sm:col-span-2">Căn cứ miễn giấy chứng nhận<input value={exemptionBasis} maxLength={1000} onChange={event => setExemptionBasis(event.target.value)} placeholder="Nêu căn cứ áp dụng và loại hình cơ sở" className="h-10 rounded-md border px-3" /></label>}
+              </div>
               <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-green-700 px-4 py-2 text-sm font-medium text-white hover:bg-green-800 transition">
                 <input
                   type="file"
@@ -471,7 +571,7 @@ function FoodSafetyCertCard() {
                   disabled={uploading}
                   onChange={handleFileChange}
                 />
-                {uploading ? "Đang tải lên…" : cert ? "Cập nhật / tải lại chứng chỉ" : "Tải lên chứng chỉ"}
+                {uploading ? "Đang tải lên…" : cert ? "Cập nhật hồ sơ ATTP" : "Tải hồ sơ ATTP"}
               </label>
               {cert && (
                 <span className="text-xs text-stone-500">

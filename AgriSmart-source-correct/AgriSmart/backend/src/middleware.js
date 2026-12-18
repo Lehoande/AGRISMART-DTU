@@ -18,8 +18,9 @@ function auth(required = true) {
     if (!Number.isSafeInteger(Number(claims?.id)) || Number(claims.id) < 1) {
       return res.status(401).json({ message: 'Invalid or expired token.' });
     }
-    const [[user]] = await pool.query('SELECT id, role, role_revision FROM users WHERE id = ?', [claims.id]);
-    if (!user || user.role !== claims.role || Number(user.role_revision) !== Number(claims.role_revision ?? 0)) return res.status(401).json({ message: 'Invalid or expired token.' });
+    const [[user]] = await pool.query('SELECT id, role, role_revision, is_active FROM users WHERE id = ?', [claims.id]);
+    if (!user || Number(user.is_active) !== 1) return res.status(401).json({ message: 'Tài khoản đã bị khóa hoặc không còn hoạt động.' });
+    if (user.role !== claims.role || Number(user.role_revision) !== Number(claims.role_revision ?? 0)) return res.status(401).json({ message: 'Invalid or expired token.' });
     req.user = { ...claims, id: user.id, role: user.role };
     next();
   });

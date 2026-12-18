@@ -23,7 +23,7 @@ export const metadata: Metadata = {
     "đóng gói nông sản",
   ],
   authors: [{ name: "AgriSmart Team" }],
-  icons: { icon: "/logo.svg" },
+  icons: { icon: "/icon.svg?v=2", shortcut: "/icon.svg?v=2" },
   openGraph: {
     title: "AgriSmart - Nông Sản Minh Bạch, Mua Bán An Tâm",
     description: "Nền tảng kết nối nông sản và trái cây tươi sạch minh bạch.",

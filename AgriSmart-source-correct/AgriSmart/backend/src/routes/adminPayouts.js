@@ -5,16 +5,28 @@ const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
 const { settlementList } = require('../services/sellerSettlement');
+const { decryptSensitive } = require('../lib/sensitiveDocuments');
 
 router.use(auth(), allowRoles('admin'));
+
+async function auditBankDetailsAccess(actorId, summary) {
+  try {
+    await pool.query('INSERT INTO admin_audit_log (actor_id, action, target_type, summary) VALUES (?, ?, ?, ?)',
+      [actorId, 'seller_bank_details_viewed', 'seller_payout', summary]);
+  } catch (error) {
+    console.error('[admin-audit] Unable to record bank-details access:', error.message);
+  }
+}
 
 router.get('/', asyncHandler(async (req, res) => {
   const orderId = req.query.order ? positiveInt(req.query.order, 'order_id') : null;
   const sellerId = req.query.sellerId ? positiveInt(req.query.sellerId, 'seller_id') : null;
-  res.json(await settlementList(pool, { orderId, sellerId, includeBank: true }));
+  await auditBankDetailsAccess(req.user.id, 'Quản trị viên xem tài khoản nhận chi trả của người bán.');
+  res.set('Cache-Control', 'private, no-store').json(await settlementList(pool, { orderId, sellerId, includeBank: true }));
 }));
 
-router.get('/sellers-summary', asyncHandler(async (_req, res) => {
+router.get('/sellers-summary', asyncHandler(async (req, res) => {
+  await auditBankDetailsAccess(req.user.id, 'Quản trị viên xem danh sách tài khoản ngân hàng người bán.');
   const [sellers] = await pool.query(
     `SELECT sp.user_id AS seller_id, sp.farm_name, sp.status, sp.bank_account_name, sp.bank_name, sp.bank_account_no, sp.tax_id,
             u.name AS representative_name, u.email, u.phone
@@ -33,8 +45,12 @@ router.get('/sellers-summary', asyncHandler(async (_req, res) => {
     agg.pending_amount += Math.max(0, s.balance);
     bySeller.set(s.seller_id, agg);
   }
-  res.json(sellers.map(row => ({
+  res.set('Cache-Control', 'private, no-store').json(sellers.map(row => ({
     ...row,
+    bank_account_name: decryptSensitive(row.bank_account_name),
+    bank_name: decryptSensitive(row.bank_name),
+    bank_account_no: decryptSensitive(row.bank_account_no),
+    tax_id: decryptSensitive(row.tax_id),
     ...(bySeller.get(Number(row.seller_id)) || { order_count: 0, gross: 0, fee: 0, paid_amount: 0, pending_amount: 0 }),
   })));
 }));

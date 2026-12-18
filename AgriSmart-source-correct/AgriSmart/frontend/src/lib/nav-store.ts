@@ -127,10 +127,6 @@ export const useNav = create<NavStore>((set) => ({
   selectedSearchQuery: "",
   userMode: "buyer",
   navigate: (page, opts) => {
-    if (typeof window !== "undefined" && isSellerPage(page) && window.location.pathname !== "/seller") {
-      window.location.assign("/seller");
-      return;
-    }
     const navigation = {
       page,
       productId: opts?.productId ?? undefined,
@@ -139,6 +135,11 @@ export const useNav = create<NavStore>((set) => ({
       batchId: opts?.batchId ?? undefined,
       searchQuery: opts?.searchQuery?.trim() || undefined,
     };
+    if (typeof window !== "undefined" && isSellerPage(page) && window.location.pathname !== "/seller") {
+      window.sessionStorage.setItem(`${NAVIGATION_STORAGE_KEY}_seller`, JSON.stringify(navigation));
+      window.location.assign("/seller");
+      return;
+    }
     set({
       currentPage: page,
       selectedProductId: opts?.productId ?? null,

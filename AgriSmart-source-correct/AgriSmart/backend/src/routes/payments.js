@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const crypto = require('crypto');
+const { generateQR } = require('vietqr');
 const { auth, allowRoles, BUYER_ROLES } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
@@ -119,6 +120,40 @@ router.get('/bank-config', (req, res) => {
   };
   res.json({ ...config, configured: Boolean(config.bank_name && config.bank_bin && config.account_no && config.account_name) });
 });
+
+router.get('/bank/:orderId/qr', auth(), allowRoles(...BUYER_ROLES), asyncHandler(async (req, res) => {
+  const orderId = positiveInt(req.params.orderId, 'orderId');
+  const [[order]] = await pool.query(
+    `SELECT id, user_id, status, payment_method, payment_status, total,
+       (created_at <= DATE_SUB(NOW(), INTERVAL 5 MINUTE)) AS payment_expired
+     FROM orders WHERE id = ?`, [orderId],
+  );
+  if (!order || Number(order.user_id) !== Number(req.user.id)) throw new AppError(404, 'Không tìm thấy đơn hàng.');
+  if (order.payment_method !== 'banking' || order.status === 'cancelled' || order.payment_status === 'paid') {
+    throw new AppError(409, 'Đơn hàng không còn cần thanh toán chuyển khoản.');
+  }
+  if (Number(order.payment_expired)) throw new AppError(409, 'Đơn hàng đã hết thời gian thanh toán.');
+
+  const bank = {
+    accountNo: String(process.env.BANK_ACCOUNT_NO || '').trim(),
+    accountName: String(process.env.BANK_ACCOUNT_NAME || '').trim(),
+    acqId: String(process.env.BANK_BIN || '').trim(),
+  };
+  if (!/^\d{6}$/.test(bank.acqId) || !/^\d{6,19}$/.test(bank.accountNo) || !bank.accountName) {
+    throw new AppError(503, 'Thông tin nhận chuyển khoản chưa được cấu hình hợp lệ.');
+  }
+
+  const result = await generateQR({
+    ...bank,
+    amount: Math.round(Number(order.total)),
+    addInfo: `AGRISMART ${orderId}`,
+    media: 'png',
+  });
+  if (result?.code !== '00' || !result.data?.qrDataURL?.startsWith('data:image/png;base64,')) {
+    throw new AppError(502, 'Chưa tạo được mã QR thanh toán cho đơn hàng.');
+  }
+  res.set('Cache-Control', 'private, no-store').json({ qr_data_url: result.data.qrDataURL });
+}));
 
 router.post('/bank/:orderId/claim', auth(), allowRoles(...BUYER_ROLES), asyncHandler(async (req, res) => {
   const orderId = positiveInt(req.params.orderId, 'orderId');

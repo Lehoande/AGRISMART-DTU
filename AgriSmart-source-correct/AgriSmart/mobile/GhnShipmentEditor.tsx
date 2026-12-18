@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { agriTheme } from './theme';
 
 type Order = { id: number; shipping_name?: string; shipping_address?: string; shipping_ward?: string; shipping_district?: string; shipping_province?: string };
 type Request = <T>(path: string, payload?: object, token?: string, method?: string, timeoutMs?: number) => Promise<T>;
@@ -121,8 +122,8 @@ const styles = StyleSheet.create({
   field: { gap: 7 },
   input: { minHeight: 45, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#c9d9c9', color: '#19362a' },
   option: { minHeight: 44, padding: 10, borderWidth: 1, borderRadius: 10, borderColor: '#c9d9c9', justifyContent: 'center' },
-  link: { color: '#14532d', fontWeight: '700' },
-  error: { color: '#a52a24' },
-  primary: { minHeight: 46, borderRadius: 10, backgroundColor: '#14532d', alignItems: 'center', justifyContent: 'center' },
+  link: { color: agriTheme.color.primaryHover, fontWeight: '700' },
+  error: { color: agriTheme.color.destructive },
+  primary: { minHeight: 46, borderRadius: agriTheme.control.radius, backgroundColor: agriTheme.color.primary, alignItems: 'center', justifyContent: 'center' },
   primaryText: { color: '#fff', fontWeight: '800' },
 });

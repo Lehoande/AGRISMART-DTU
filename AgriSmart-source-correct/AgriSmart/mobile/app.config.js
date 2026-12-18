@@ -15,7 +15,7 @@ module.exports = ({ config }) => {
     slug: app.slug,
     scheme: app.slug,
     ...(projectId && { extra: { ...config.extra, eas: { ...config.extra?.eas, projectId } } }),
-    plugins: [...(config.plugins ?? []), ['expo-notifications', { color: '#14532d', defaultChannel: 'orders' }], ...(variant === 'buyer' ? [['expo-camera', {
+    plugins: [...(config.plugins ?? []), 'expo-secure-store', 'expo-sharing', ['expo-notifications', { color: '#14532d', defaultChannel: 'orders' }], ...(variant === 'buyer' ? [['expo-camera', {
         cameraPermission: 'Cho phép AgriSmart quét mã QR truy xuất nông sản.',
         recordAudioAndroid: false,
       }], 'expo-video'] : []), ['expo-image-picker', {

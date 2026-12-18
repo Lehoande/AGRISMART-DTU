@@ -83,6 +83,19 @@ export function BuyerHeader() {
   }, []);
 
   useEffect(() => {
+    const resetCartForIdentityChange = () => useCart.getState().clearCart();
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === "agrismart_token" || event.key === null) resetCartForIdentityChange();
+    };
+    window.addEventListener("agrismart-auth-updated", resetCartForIdentityChange);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("agrismart-auth-updated", resetCartForIdentityChange);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
     let revision = 0;
     const load = () => {
@@ -118,7 +131,10 @@ export function BuyerHeader() {
       try { await markNotificationRead(item.id); setNotifications((all) => all.map((n) => n.id === item.id ? { ...n, is_read: true } : n)); setUnreadCount((count) => Math.max(0, count - 1)); } catch {}
     }
     setNotificationsOpen(false);
-    if (item.order_id) navigate("buyer-order-tracking", { orderId: String(item.order_id) });
+    if (item.conversation_id) window.dispatchEvent(new CustomEvent("agrismart-open-inbox", {
+      detail: { conversationId: Number(item.conversation_id), messageId: item.message_id ? Number(item.message_id) : undefined },
+    }));
+    else if (item.order_id) navigate("buyer-order-tracking", { orderId: String(item.order_id) });
     else navigate("buyer-orders");
   };
 
@@ -283,7 +299,7 @@ export function BuyerHeader() {
                   )}
                 </button>
               </SheetTrigger>
-              <SheetContent className="w-full sm:max-w-md p-0 flex flex-col [&>button]:text-green-200 [&>button:hover]:text-white [&>button]:top-5 [&>button]:right-5">
+              <SheetContent aria-label="Giỏ hàng" className="w-full sm:max-w-md p-0 flex flex-col [&>button]:text-green-200 [&>button:hover]:text-white [&>button]:top-5 [&>button]:right-5">
                 <SheetHeader className="p-5 bg-[#14532d] text-white flex-row items-center justify-between space-y-0">
                   <SheetTitle className="font-bold text-lg flex items-center gap-2 text-white">
                     <ShoppingCart className="size-5 text-amber-400" />
@@ -354,10 +370,11 @@ export function BuyerHeader() {
                               <button
                                 type="button"
                                 aria-label={`Xóa ${item.product.name} khỏi giỏ hàng`}
+                                title={`Xóa ${item.product.name} khỏi giỏ hàng`}
                                 onClick={() => removeItem(item.product.id)}
                                 className="text-xs text-red-500 hover:underline mt-1"
                               >
-                                Xóa
+                                <span aria-hidden="true">Xóa</span>
                               </button>
                             </div>
                           </motion.div>

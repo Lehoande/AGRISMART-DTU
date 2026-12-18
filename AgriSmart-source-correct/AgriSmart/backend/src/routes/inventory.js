@@ -5,6 +5,7 @@ const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
 const { notifyLowStock } = require('../services/notificationService');
+const { setProductStock } = require('../services/productBatchInventory');
 
 router.use(auth(), allowRoles('staff', 'manager', 'admin'));
 
@@ -48,7 +49,7 @@ router.patch('/:productId/stock', asyncHandler(async (req, res) => {
     const newStock = stock !== undefined ? Number(stock) : p.stock + Number(delta);
     if (!Number.isInteger(newStock) || newStock < 0) throw new AppError(400, 'Tồn kho mới không hợp lệ (số nguyên >= 0)');
 
-    await conn.query('UPDATE products SET stock = ? WHERE id = ?', [newStock, productId]);
+    await setProductStock(conn, productId, newStock);
     await conn.query('INSERT INTO inventory_logs (product_id, change_qty, stock_after, reason, user_id) VALUES (?,?,?,?,?)',
       [productId, newStock - p.stock, newStock, String(reason || 'Điều chỉnh thủ công').slice(0, 160), req.user.id]);
     await notifyLowStock(conn, [productId]);

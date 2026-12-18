@@ -25,7 +25,7 @@ import { useToast } from "@/hooks/use-toast";
 import { formatPrice, STANDARD_SHIPPING_FEE, FREE_SHIPPING_THRESHOLD } from "@/lib/agri-data";
 import { BuyerHeader } from "@/components/agri/buyer-header";
 import { CommuneAutocomplete, DistrictAutocomplete, hasDistrictOptions, ProvinceAutocomplete } from "@/components/agri/province-autocomplete";
-import { checkoutApi, getBuyerPoints, type BuyerPoints, getAuthToken, getMyProfile, getBankTransferConfig, claimBankTransfer, type BankTransferConfig } from "@/lib/api-client";
+import { checkoutApi, getBuyerPoints, type BuyerPoints, getAuthToken, getMyProfile, getBankTransferConfig, getOrderDetail, claimBankTransfer, type BankTransferConfig } from "@/lib/api-client";
 import { formatShippingAddress, streetAddressFromProfile } from "@/lib/shipping-address";
 
 type PaymentMethod = "cod" | "banking";
@@ -38,6 +38,8 @@ export function BuyerCheckoutPage() {
   const [payment, setPayment] = useState<PaymentMethod>("cod");
   const [submitted, setSubmitted] = useState(false);
   const [createdOrderId, setCreatedOrderId] = useState<number | null>(null);
+  const [createdOrderStatus, setCreatedOrderStatus] = useState<string | null>(null);
+  const [createdOrderPaymentStatus, setCreatedOrderPaymentStatus] = useState<string | null>(null);
   const [createdOrderTotal, setCreatedOrderTotal] = useState<number | null>(null);
   const [createdOrderSubtotal, setCreatedOrderSubtotal] = useState<number | null>(null);
   const [createdOrderShipping, setCreatedOrderShipping] = useState<number | null>(null);
@@ -120,10 +122,38 @@ export function BuyerCheckoutPage() {
     void getBuyerPoints().then(data => { if (active) setPoints(data); }).catch(() => {});
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!submitted || payment !== "banking" || !createdOrderId
+      || createdOrderPaymentStatus === "paid" || createdOrderStatus === "cancelled") return;
+    let active = true;
+    let timer: number | undefined;
+    const refreshPaymentStatus = async () => {
+      try {
+        const order = await getOrderDetail(createdOrderId);
+        if (!active) return;
+        setCreatedOrderStatus(String(order.status ?? ""));
+        setCreatedOrderPaymentStatus(String(order.payment_status ?? ""));
+        if (order.payment_status === "paid" || order.status === "cancelled") return;
+      } catch {
+        // Keep the payment instructions visible if the temporary status check fails.
+      }
+      if (active) timer = window.setTimeout(() => void refreshPaymentStatus(), 5000);
+    };
+    void refreshPaymentStatus();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [submitted, payment, createdOrderId, createdOrderPaymentStatus, createdOrderStatus]);
+
   const transferNote = createdOrderId ? `AGRISMART ${createdOrderId}` : "";
   const bankQrUrl = bankConfig?.configured && createdOrderTotal !== null && createdOrderId
     ? `https://img.vietqr.io/image/${encodeURIComponent(bankConfig.bank_bin)}-${encodeURIComponent(bankConfig.account_no)}-compact2.svg?amount=${Math.round(createdOrderTotal)}&addInfo=${encodeURIComponent(transferNote)}&accountName=${encodeURIComponent(bankConfig.account_name)}`
     : null;
+  const bankPaymentConfirmed = payment === "banking" && createdOrderPaymentStatus === "paid" && createdOrderStatus !== "cancelled";
+  const bankOrderCancelled = payment === "banking" && createdOrderStatus === "cancelled";
+  const bankCancelledAfterPayment = bankOrderCancelled && createdOrderPaymentStatus === "paid";
 
   const reportBankTransfer = async () => {
     if (!createdOrderId) return;
@@ -167,16 +197,26 @@ export function BuyerCheckoutPage() {
             initial={{ scale: 0 }}
             animate={{ scale: 1 }}
             transition={{ type: "spring", duration: 0.6 }}
-            className="size-32 rounded-full bg-green-100 flex items-center justify-center mb-6"
+            className={`size-32 rounded-full ${bankOrderCancelled ? "bg-stone-100" : payment === "banking" && !bankPaymentConfirmed ? "bg-amber-100" : "bg-green-100"} flex items-center justify-center mb-6`}
           >
-            <PartyPopper className="size-16 text-green-600" />
+            {bankPaymentConfirmed ? <PartyPopper className="size-16 text-green-600" /> : bankOrderCancelled ? <AlertTriangle className="size-16 text-stone-500" /> : payment === "banking" ? <CreditCard className="size-16 text-amber-600" /> : <CheckCircle2 className="size-16 text-green-600" />}
           </motion.div>
-          <h1 className="text-3xl font-bold mb-2">Đặt hàng thành công! 🎉</h1>
+          <h1 className="text-3xl font-bold mb-2">
+            {bankPaymentConfirmed ? "Thanh toán thành công! 🎉" : bankOrderCancelled ? "Đơn hàng đã bị hủy" : payment === "banking" ? "Đơn hàng đang chờ thanh toán" : "Đơn hàng đã được tiếp nhận"}
+          </h1>
           <p className="text-stone-500 mb-2">
             Đơn hàng <strong className="text-green-700">#{createdOrderId ?? "—"}</strong> đã được tạo
           </p>
           <p className="text-stone-500 mb-6 max-w-md">
-            {payment === "banking" ? "Bạn có 5 phút để chuyển khoản. Nếu quá thời hạn mà hệ thống chưa xác nhận thanh toán, đơn hàng sẽ tự động bị hủy. Vui lòng chuyển đúng số tiền và nội dung bên dưới." : "Đơn hàng đã được ghi nhận và sẽ được tiếp nhận để xử lý."}
+            {bankPaymentConfirmed
+              ? "Hệ thống đã xác nhận nhận tiền. Đơn hàng đang chờ người bán xác nhận để tiếp tục xử lý."
+              : bankOrderCancelled
+                ? bankCancelledAfterPayment
+                  ? "Đơn đã bị hủy sau khi nhận thanh toán. Hãy theo dõi mục Đơn hàng để xem thông tin xử lý khoản tiền."
+                  : "Đơn hàng đã hết hạn thanh toán hoặc bị hủy. Vui lòng kiểm tra mục Đơn hàng để xem trạng thái mới nhất."
+                : payment === "banking"
+                  ? "Đơn đã được tạo nhưng chưa thanh toán. Bạn có 5 phút để chuyển khoản; đơn chỉ được xử lý sau khi hệ thống xác nhận đã nhận tiền. Nếu quá hạn, đơn sẽ tự động bị hủy. Vui lòng chuyển đúng số tiền và nội dung bên dưới."
+                  : "Đơn hàng đã được ghi nhận. Bạn sẽ thanh toán tiền mặt khi nhận hàng."}
           </p>
           <div className="bg-white rounded-2xl border border-stone-200 p-5 w-full max-w-md mb-6">
             <div className="grid grid-cols-2 gap-3 text-sm">
@@ -189,6 +229,9 @@ export function BuyerCheckoutPage() {
                 <div className="font-bold">
                   {payment === "cod" ? "Tiền mặt khi nhận hàng" : "Chuyển khoản ngân hàng"}
                 </div>
+                <div className={`text-xs ${bankPaymentConfirmed ? "text-green-700" : payment === "banking" && !bankOrderCancelled ? "text-amber-700" : "text-stone-500"}`}>
+                  {payment === "cod" ? "Thanh toán khi nhận hàng" : bankPaymentConfirmed ? "Đã thanh toán" : bankOrderCancelled ? "Đơn đã hủy" : "Chưa thanh toán"}
+                </div>
               </div>
               <div>
                 <div className="text-xs text-stone-500">Người nhận</div>
@@ -200,7 +243,7 @@ export function BuyerCheckoutPage() {
               </div>
             </div>
           </div>
-          {payment === "banking" && (
+          {payment === "banking" && !bankPaymentConfirmed && !bankOrderCancelled && (
             <div className="mb-6 w-full max-w-md rounded-2xl border border-green-200 bg-white p-5 text-left">
               <h2 className="mb-2 text-lg font-bold">Chuyển khoản vào tài khoản ngân hàng</h2>
               <p className="mb-4 rounded-lg bg-green-50 p-3 text-sm text-green-900">Quét QR bằng ứng dụng ngân hàng: số tiền và nội dung chuyển khoản sẽ được điền sẵn. Bạn không cần nhập số tiền thủ công.</p>
@@ -220,7 +263,8 @@ export function BuyerCheckoutPage() {
               </dl> : <p className="text-sm text-amber-800">Tài khoản ngân hàng chưa được cấu hình. Vui lòng chọn COD hoặc liên hệ cửa hàng.</p>}
             </div>
           )}
-          {payment === "banking" && bankConfig?.configured && <Button onClick={() => void reportBankTransfer()} disabled={isClaimingTransfer} className="mb-6 w-full max-w-md bg-green-700 hover:bg-green-800">{isClaimingTransfer ? "Đang ghi nhận…" : "Tôi đã chuyển khoản"}</Button>}
+          {bankPaymentConfirmed && <p className="mb-6 w-full max-w-md rounded-xl border border-green-200 bg-green-50 p-4 font-semibold text-green-800">Đã xác nhận thanh toán {formatPrice(createdOrderTotal ?? total)}.</p>}
+          {payment === "banking" && !bankPaymentConfirmed && !bankOrderCancelled && bankConfig?.configured && <Button onClick={() => void reportBankTransfer()} disabled={isClaimingTransfer} className="mb-6 w-full max-w-md bg-green-700 hover:bg-green-800">{isClaimingTransfer ? "Đang ghi nhận…" : "Tôi đã chuyển khoản"}</Button>}
           <div className="flex gap-3">
             <Button variant="outline" onClick={() => navigate("buyer-home")} className="h-12 px-6">
               ← Về trang chủ
@@ -283,6 +327,8 @@ export function BuyerCheckoutPage() {
         return;
       }
       setCreatedOrderId(order.id);
+      setCreatedOrderStatus(order.status);
+      setCreatedOrderPaymentStatus(order.payment_status);
       setCreatedOrderTotal(Number(order.total));
       setCreatedOrderSubtotal(Number(order.subtotal));
       setCreatedOrderShipping(Number(order.shipping_fee));

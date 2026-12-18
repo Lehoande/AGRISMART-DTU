@@ -26,7 +26,7 @@ router.post('/request', [
   try {
     await conn.beginTransaction();
     const [[account]] = await conn.query(
-      "SELECT id, email, password_hash FROM users WHERE email = ? AND role IN ('customer','seller') FOR UPDATE",
+      "SELECT id, email, password_hash FROM users WHERE email = ? AND role IN ('customer','seller') AND is_active=1 FOR UPDATE",
       [req.body.email],
     );
     if (account) {
@@ -70,12 +70,12 @@ router.post('/confirm', [
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    const [[account]] = await conn.query('SELECT password_hash FROM users WHERE id = ? FOR UPDATE', [recovery.user_id]);
+    const [[account]] = await conn.query('SELECT password_hash,is_active FROM users WHERE id = ? FOR UPDATE', [recovery.user_id]);
     const [[token]] = await conn.query(
       'SELECT expected_password_hash FROM password_recoveries WHERE user_id = ? AND token_hash = ? AND expires_at > NOW() FOR UPDATE',
       [recovery.user_id, tokenHash],
     );
-    if (!token || account?.password_hash !== token.expected_password_hash) {
+    if (!token || Number(account?.is_active) !== 1 || account?.password_hash !== token.expected_password_hash) {
       throw new AppError(400, 'Mã khôi phục hết hạn hoặc không hợp lệ.');
     }
     await conn.query('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, recovery.user_id]);

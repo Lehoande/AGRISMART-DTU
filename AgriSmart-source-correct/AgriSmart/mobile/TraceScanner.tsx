@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CameraView, scanFromURLAsync, useCameraPermissions, type CameraType } from 'expo-camera';
 import { launchImageLibraryAsync } from 'expo-image-picker';
+import { agriTheme } from './theme';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, BackHandler, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
@@ -8,6 +9,9 @@ export type Trace = {
   product_name?: string; description?: string; category_name?: string; farmer_name?: string;
   origin?: string; region?: string; product_harvest_date?: string; harvest_date?: string;
   certification?: string; storage_condition?: string; batch_code?: string; traceability_code?: string;
+  batch_region?: string | null; batch_storage_condition?: string | null; expiry_date?: string | null;
+  quality_standard?: string | null; batch_status?: 'pending' | 'approved' | 'rejected' | 'recalled' | 'expired' | null;
+  batch_review_note?: string | null; batch_remaining_quantity?: number | null;
 };
 type ScanRecord = { code: string; name: string };
 
@@ -135,9 +139,14 @@ export function TraceScanner({ lookup, onBack, historyKey }: {
     ['Nơi thu hoạch', trace.origin],
     ['Vùng trồng', trace.region],
     ['Ngày thu hoạch', (trace.product_harvest_date || trace.harvest_date)?.slice(0, 10)],
+    ['Hạn sử dụng của lô', trace.expiry_date?.slice(0, 10)],
+    ['Tiêu chuẩn của lô', trace.quality_standard],
+    ['Vùng thu hoạch của lô', trace.batch_region],
+    ['Bảo quản theo lô', trace.batch_storage_condition],
     ['Chứng nhận do người bán khai báo', trace.certification],
     ['Bảo quản', trace.storage_condition],
     ['Mã truy xuất', trace.batch_code || trace.traceability_code],
+    ['Trạng thái lô', trace.batch_status === 'recalled' ? 'Đã thu hồi' : trace.batch_status === 'expired' ? 'Đã hết hạn' : trace.batch_status === 'approved' ? 'Đã xác minh' : undefined],
   ] : [];
 
   return (
@@ -231,6 +240,8 @@ export function TraceScanner({ lookup, onBack, historyKey }: {
           }}>
             <Text style={styles.link}>Thông tin do gian hàng khai báo</Text>
             <Text accessibilityRole="header" style={styles.resultName}>{trace.product_name || 'Sản phẩm'}</Text>
+            {trace.batch_status === 'recalled' && <Text accessibilityRole="alert" style={styles.error}>Lô hàng đã bị thu hồi. Không sử dụng sản phẩm từ lô này.{trace.batch_review_note ? ` Lý do: ${trace.batch_review_note}` : ''}</Text>}
+            {trace.batch_status === 'expired' && <Text accessibilityRole="alert" style={styles.error}>Lô hàng này đã hết hạn sử dụng.</Text>}
             {!!trace.description && <Text style={styles.description}>{trace.description}</Text>}
             {rows.map(([label, value]) => value ? (
               <View key={label} style={styles.row}>
@@ -272,7 +283,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(10, 25, 16, 0.72)' },
   shutter: { width: 68, height: 68, borderRadius: 34, borderWidth: 4, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   shutterCenter: { width: 51, height: 51, borderRadius: 26, backgroundColor: '#fff' },
-  reopen: { minHeight: 44, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: '#14532d', borderRadius: 12 },
+  reopen: { minHeight: agriTheme.control.minHeight, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: agriTheme.color.primary, borderRadius: agriTheme.control.radius },
   lowerContent: { padding: 16, gap: 12, backgroundColor: '#fafaf9' },
   galleryRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 9, padding: 10, borderRadius: 12, backgroundColor: '#fff' },
   galleryButton: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 10,
@@ -281,10 +292,10 @@ const styles = StyleSheet.create({
   description: { color: '#52645a', lineHeight: 20 },
   card: { padding: 14, gap: 10, borderRadius: 16, backgroundColor: '#fff', borderWidth: 1, borderColor: '#dce5d8' },
   input: { borderColor: '#c8d5c7', borderWidth: 1, borderRadius: 10, padding: 12, color: '#19362a' },
-  button: { minHeight: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: '#14532d', borderRadius: 10 },
+  button: { minHeight: agriTheme.control.minHeight, alignItems: 'center', justifyContent: 'center', backgroundColor: agriTheme.color.primary, borderRadius: agriTheme.control.radius },
   buttonText: { color: '#fff', fontWeight: '700' },
   link: { color: '#146343', fontWeight: '700' },
-  error: { color: '#a52a24' },
+  error: { color: agriTheme.color.destructive },
   resultName: { color: '#19362a', fontSize: 20, fontWeight: '800', flexShrink: 1 },
   row: { padding: 9, borderRadius: 8, gap: 2, backgroundColor: '#f6f8f5' },
   rowValue: { color: '#19362a', fontWeight: '600' },

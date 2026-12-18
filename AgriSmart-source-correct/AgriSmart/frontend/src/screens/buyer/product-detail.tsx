@@ -22,6 +22,7 @@ export function BuyerProductDetailPage() {
   const navigate = useNav((s) => s.navigate);
   const { toast } = useToast();
   const addItem = useCart((s) => s.addItem);
+  const setCartOpen = useCart((s) => s.setOpen);
   const [qty, setQty] = useState(1);
   const [media, setMedia] = useState<number | "video">(1);
   const [videoError, setVideoError] = useState(false);
@@ -64,9 +65,14 @@ export function BuyerProductDetailPage() {
 
   useEffect(() => {
     let active = true;
-    getApiProducts({}).then(rows => { if (active) setCatalog(rows); }).catch(() => {});
+    const row = loadedProduct?.row;
+    if (!row) return () => { active = false; };
+    const params = row.seller_id != null
+      ? { sellerId: Number(row.seller_id), limit: 24, offset: 0 }
+      : { category: row.category_slug || undefined, limit: 24, offset: 0 };
+    getApiProducts(params).then(rows => { if (active) setCatalog(rows); }).catch(() => {});
     return () => { active = false; };
-  }, []);
+  }, [loadedProduct?.row?.id, loadedProduct?.row?.seller_id, loadedProduct?.row?.category_slug]);
 
   useEffect(() => {
     if (!getAuthToken()) return;
@@ -81,6 +87,7 @@ export function BuyerProductDetailPage() {
   }, [loadedProduct?.product.sellerId, loadedProduct?.row?.id]);
 
   const product = loadedProduct?.id === productId ? loadedProduct.product : null;
+
   if (loading) return <div className="min-h-screen bg-stone-50"><BuyerHeader/><div className="mx-auto max-w-7xl px-4 py-12 text-sm text-stone-500">Đang tải thông tin sản phẩm…</div></div>;
   if (!product || loadError) return <div className="min-h-screen bg-stone-50"><BuyerHeader/><div className="mx-auto max-w-3xl px-4 py-12"><div role="alert" className="rounded-2xl border bg-white p-6 text-stone-700">{loadError || "Không tìm thấy sản phẩm đang bán."}<Button className="mt-4 block" variant="outline" onClick={() => navigate("buyer-products")}>Quay lại sản phẩm</Button></div></div></div>;
 
@@ -88,7 +95,9 @@ export function BuyerProductDetailPage() {
   const videoUrl = resolveProductVideoUrl(row?.video_url);
   const showingVideo = media === "video" && !!videoUrl;
   const showPhotoPlaceholder = ({ currentTarget }: React.SyntheticEvent<HTMLImageElement>) => {
-    if (!currentTarget.src.endsWith("/product-placeholder.svg")) currentTarget.src = "/product-placeholder.svg";
+    currentTarget.onerror = null;
+    currentTarget.src = "/product-placeholder.svg";
+    currentTarget.classList.add("object-contain", "p-8");
   };
   const photos = Number(row?.photo_count) || 0;
   const photoUrl = (position: number) => photos && row
@@ -127,6 +136,7 @@ export function BuyerProductDetailPage() {
 
   const handleBuyNow = () => {
     if (!quantity) return;
+    setCartOpen(false);
     addItem(selected, quantity, false);
     navigate("buyer-checkout");
   };
@@ -271,6 +281,16 @@ export function BuyerProductDetailPage() {
                   Chứng chỉ ATTP: Bị từ chối
                 </span>
               )}
+              {row?.product_food_safety_status === "verified" && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-green-200 bg-green-50 px-2.5 py-0.5 text-xs font-semibold text-green-700">
+                  Minh chứng ATTP sản phẩm: Đã xác minh
+                </span>
+              )}
+              {row?.product_food_safety_status === "pending" && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                  Minh chứng ATTP sản phẩm: Đang xem xét
+                </span>
+              )}
             </div>
           </div>
           {!!product.sellerId && (
@@ -311,7 +331,7 @@ export function BuyerProductDetailPage() {
                   <ul className="divide-y divide-stone-100">
                     {filteredReviews.slice((reviewPage - 1) * 5, reviewPage * 5).map(review => (
                       <li key={review.id} className="space-y-2 py-4 text-sm">
-                        <div className="flex flex-wrap items-baseline justify-between gap-2"><strong>{review.customer_name}</strong><time dateTime={review.created_at} className="text-xs text-stone-500">{new Date(review.created_at).toLocaleDateString("vi-VN")}</time></div>
+                        <div className="flex flex-wrap items-baseline justify-between gap-2"><span className="flex flex-wrap items-center gap-2"><strong>{review.customer_name}</strong>{!!review.verified_purchase && <span className="rounded-full bg-green-50 px-2 py-0.5 text-[11px] font-semibold text-green-800">Đã mua và nhận hàng</span>}</span><time dateTime={review.created_at} className="text-xs text-stone-500">{new Date(review.created_at).toLocaleDateString("vi-VN")}</time></div>
                         <span className="flex gap-0.5" aria-label={`${review.rating} trên 5 sao`}>{[1, 2, 3, 4, 5].map(star => <Star key={star} aria-hidden className={star <= review.rating ? "size-4 fill-amber-400 text-amber-500" : "size-4 text-stone-300"} />)}</span>
                         {!!review.comment && <p className="whitespace-pre-wrap break-words text-stone-700">{review.comment}</p>}
                         {!!review.has_image && <a href={productReviewImageEndpoint(product.id, review.id)} target="_blank" rel="noreferrer"><img src={productReviewImageEndpoint(product.id, review.id)} alt="Ảnh từ đánh giá" loading="lazy" className="mt-2 size-20 rounded-md object-cover" /></a>}

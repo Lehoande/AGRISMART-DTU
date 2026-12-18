@@ -1,4 +1,5 @@
-import { Alert, Linking, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle } from 'react-native';
+import { Alert, Linking, Pressable, Share, StyleSheet, Text, View, type StyleProp, type TextStyle } from 'react-native';
+import { agriTheme } from './theme';
 
 export type TrackingDetails = {
   carrier?: string | null;
@@ -49,17 +50,24 @@ export function ShipmentTracking({ details, textStyle, showHistory = false }: {
   details: TrackingDetails; textStyle: StyleProp<TextStyle>; showHistory?: boolean;
 }) {
   const carrier = details.carrier?.trim().toLowerCase();
+  const carrierName = details.carrier?.trim() || 'Đơn vị vận chuyển';
+  const isGhn = carrier === 'ghn' || carrier === 'giao hàng nhanh' || carrier === 'giao hang nhanh';
   const code = details.tracking_number?.trim();
-  const trackingUrl = code && (carrier === 'ghn' || carrier === 'giao hàng nhanh' || carrier === 'giao hang nhanh')
+  const trackingUrl = code && isGhn
     ? 'https://donhang.ghn.vn/?order_code=' + encodeURIComponent(code)
     : null;
+  const lastSync = details.carrier_synced_at ? Date.parse(details.carrier_synced_at) : NaN;
+  const syncIsStale = Number.isFinite(lastSync) && Date.now() - lastSync > 6 * 60 * 60 * 1000;
 
-  if (!details.carrier_status && !trackingUrl) return null;
+  if (!details.carrier_status && !trackingUrl && !details.carrier_history?.length && !details.carrier_synced_at) return null;
   return <View style={{ gap: 5 }}>
-    {!!details.carrier_status && <Text style={textStyle}>GHN · {label(details.carrier_status)}</Text>}
+    {!!details.carrier_status && <Text style={textStyle}>{carrierName} · {isGhn ? label(details.carrier_status) : details.carrier_status}</Text>}
     {!!details.estimated_delivery_at && activeUntilDelivery.has(details.carrier_status ?? '') &&
       <Text style={textStyle}>Dự kiến giao · {date(details.estimated_delivery_at)}</Text>}
-    {!!details.carrier_synced_at && <Text style={textStyle}>Đồng bộ · {date(details.carrier_synced_at)}</Text>}
+    {!!details.carrier_synced_at && <Text style={textStyle}>Cập nhật từ {carrierName} · {date(details.carrier_synced_at)}</Text>}
+    {showHistory && syncIsStale && <Text accessibilityRole="alert" style={styles.staleNotice}>
+      Chưa có cập nhật mới trong hơn 6 giờ. Tải lại trạng thái để kiểm tra lần đồng bộ gần nhất.
+    </Text>}
     {showHistory && (details.carrier_history?.length ?? 0) > 0 && <>
       <Text style={textStyle}>Các mốc GHN đã ghi nhận</Text>
       <View style={styles.timeline}>
@@ -72,10 +80,16 @@ export function ShipmentTracking({ details, textStyle, showHistory = false }: {
         ))}
       </View>
     </>}
-    {trackingUrl && <Pressable accessibilityRole="link" onPress={() => {
+    {!!code && <Pressable accessibilityRole="button" accessibilityLabel={`Chia sẻ mã vận đơn ${code}`} onPress={() => {
+      void Share.share({ message: `${carrierName} · ${code}` }).catch(() =>
+        Alert.alert('Chưa chia sẻ được mã vận đơn', 'Bạn vẫn có thể nhấn giữ mã để sao chép.'));
+    }} style={{ alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' }}>
+      <Text style={[textStyle, styles.link]}>Chia sẻ mã vận đơn</Text>
+    </Pressable>}
+    {trackingUrl && <Pressable accessibilityRole="link" accessibilityLabel="Theo dõi đơn hàng trên GHN" onPress={() => {
       void Linking.openURL(trackingUrl).catch(() => Alert.alert('Chưa mở được trang GHN. Bạn có thể sao chép mã vận đơn để tra cứu.'));
-    }} style={{ alignSelf: 'flex-start', paddingVertical: 8 }}>
-      <Text style={[textStyle, { color: '#14532d', fontWeight: '700', textDecorationLine: 'underline' }]}>Theo dõi trên GHN</Text>
+    }} style={{ alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' }}>
+      <Text style={[textStyle, styles.link]}>Theo dõi trên GHN</Text>
     </Pressable>}
   </View>;
 }
@@ -83,6 +97,8 @@ export function ShipmentTracking({ details, textStyle, showHistory = false }: {
 const styles = StyleSheet.create({
   timeline: { marginLeft: 4, borderLeftWidth: 2, borderLeftColor: '#cde4d1', paddingLeft: 12, gap: 10 },
   event: { gap: 2 },
-  dot: { position: 'absolute', left: -17, top: 4, width: 8, height: 8, borderRadius: 4, backgroundColor: '#168245' },
-  eventTitle: { color: '#14532d', fontWeight: '700' },
+  dot: { position: 'absolute', left: -17, top: 4, width: 8, height: 8, borderRadius: 4, backgroundColor: agriTheme.color.primary },
+  eventTitle: { color: agriTheme.color.forest, fontWeight: '700' },
+  staleNotice: { color: '#9a3412', backgroundColor: '#fff7ed', borderRadius: 8, padding: 8 },
+  link: { color: agriTheme.color.forest, fontWeight: '700', textDecorationLine: 'underline' },
 });

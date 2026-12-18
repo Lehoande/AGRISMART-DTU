@@ -27,15 +27,19 @@ import {
 import { SellerLayout } from "@/components/agri/seller-layout";
 import { useToast } from "@/hooks/use-toast";
 import { useNav } from "@/lib/nav-store";
-import { createProduct, getApiCategories, uploadSellerProductVideo, type ApiCategory } from "@/lib/api-client";
+import { createProduct, getApiCategories, getApiProducts, uploadSellerProductVideo, uploadSellerProductFoodSafetyCertificate, type ApiCategory, type ApiProduct } from "@/lib/api-client";
+import { formatPrice } from "@/lib/agri-data";
 
 type UploadedPhoto = { id: string; name: string; dataUrl: string };
 type UploadedVideo = { name: string; size: number; dataUrl: string };
+type UploadedCertificate = { name: string; size: number; dataUrl: string };
 
 const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_VIDEO_TYPES = ["video/mp4", "video/webm", "video/quicktime"];
 const MAX_VIDEO_BYTES = 15 * 1024 * 1024;
+const ALLOWED_CERT_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+const MAX_CERT_BYTES = 5 * 1024 * 1024;
 
 function fileToJpegDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -106,6 +110,23 @@ function readVideoAsDataUrl(file: File): Promise<string> {
   });
 }
 
+function readCertificateAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!ALLOWED_CERT_TYPES.includes(file.type)) {
+      reject(new Error("Minh chứng cần là PDF, JPG, PNG hoặc WebP."));
+      return;
+    }
+    if (file.size > MAX_CERT_BYTES) {
+      reject(new Error("Minh chứng ATTP tối đa 5 MB."));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Không đọc được tệp minh chứng."));
+    reader.onerror = () => reject(new Error("Không đọc được tệp minh chứng."));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function SellerAddProductPage() {
   const { toast } = useToast();
   const navigate = useNav((s) => s.navigate);
@@ -126,14 +147,31 @@ export function SellerAddProductPage() {
     storage: "",
   });
   const [categories, setCategories] = useState<ApiCategory[]>([]);
+  const [pricePeers, setPricePeers] = useState<ApiProduct[]>([]);
   const [photos, setPhotos] = useState<UploadedPhoto[]>([]);
   const [videoFile, setVideoFile] = useState<UploadedVideo | null>(null);
+  const [certificateFile, setCertificateFile] = useState<UploadedCertificate | null>(null);
+  const [failedAttachments, setFailedAttachments] = useState({ video: false, certificate: false });
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [mediaError, setMediaError] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [savedProductId, setSavedProductId] = useState<number | null>(null);
 
 
   useEffect(() => { getApiCategories().then(setCategories).catch(() => setCategories([])); }, []);
+
+  const categorySlug = form.category === "traicay" ? "trai-cay" : form.category === "raucu" ? "rau-cu" : form.category === "nongsan" ? "nong-san-khac" : "";
+  useEffect(() => {
+    if (!categorySlug) { setPricePeers([]); return; }
+    let active = true;
+    getApiProducts({ category: categorySlug }).then(rows => { if (active) setPricePeers(rows); }).catch(() => { if (active) setPricePeers([]); });
+    return () => { active = false; };
+  }, [categorySlug]);
+  const comparablePrices = pricePeers.filter(product => product.unit.trim().toLocaleLowerCase("vi-VN") === form.unit.trim().toLocaleLowerCase("vi-VN"))
+    .map(product => Number(product.price)).filter(value => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
+  const comparableMedian = comparablePrices.length ? comparablePrices[Math.floor(comparablePrices.length / 2)] : 0;
+  const priceLooksUnusual = comparablePrices.length >= 3 && Number(form.price) > 0
+    && (Number(form.price) < comparableMedian / 4 || Number(form.price) > comparableMedian * 4);
 
   const handleAddPhotos = async (files: FileList | null) => {
     if (!files || !files.length) return;
@@ -184,17 +222,54 @@ export function SellerAddProductPage() {
     }
   };
 
+  const handleSelectCertificate = async (file: File | undefined) => {
+    if (!file) return;
+    setMediaError("");
+    try {
+      const dataUrl = await readCertificateAsDataUrl(file);
+      setCertificateFile({ name: file.name, size: file.size, dataUrl });
+    } catch (err) {
+      setMediaError(err instanceof Error ? err.message : "Không tải được minh chứng ATTP.");
+    }
+  };
+
+  const uploadProductAttachments = async (productId: number, pending: { video: boolean; certificate: boolean }) => {
+    const remaining = { ...pending };
+    const failed: string[] = [];
+    if (pending.video && videoFile) {
+      try { await uploadSellerProductVideo(productId, videoFile.dataUrl); remaining.video = false; }
+      catch (error) { failed.push(error instanceof Error ? `Video: ${error.message}` : "Không tải được video."); }
+    }
+    if (pending.certificate && certificateFile) {
+      try {
+        await uploadSellerProductFoodSafetyCertificate(productId, certificateFile.dataUrl, certificateFile.name);
+        remaining.certificate = false;
+      } catch (error) { failed.push(error instanceof Error ? `Minh chứng ATTP: ${error.message}` : "Không tải được minh chứng ATTP."); }
+    }
+    return { remaining, failed };
+  };
+
+  const retryProductAttachments = async () => {
+    if (savedProductId === null || isSaving) return;
+    setIsSaving(true);
+    try {
+      const { remaining, failed } = await uploadProductAttachments(savedProductId, failedAttachments);
+      setFailedAttachments(remaining);
+      if (failed.length) {
+        toast({ title: "Sản phẩm đã lưu, còn tệp chưa tải được", description: failed.join(" · "), variant: "destructive" });
+        return;
+      }
+      toast({ title: "Đã tải tệp lên sản phẩm", description: "Minh chứng ATTP đang chờ quản trị viên xem xét." });
+      navigate("seller-products");
+    } finally { setIsSaving(false); }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savedProductId !== null && videoFile) {
-      setIsSaving(true);
-      try {
-        await uploadSellerProductVideo(savedProductId, videoFile.dataUrl);
-        toast({ title: "Đã tải video lên sản phẩm" });
-        navigate("seller-products");
-      } catch (error) {
-        toast({ title: "Sản phẩm đã lưu, tải video thất bại", description: error instanceof Error ? error.message : "Bạn có thể thử tải lại video.", variant: "destructive" });
-      } finally { setIsSaving(false); }
+    if (savedProductId !== null) { await retryProductAttachments(); return; }
+    if (!certificateFile) {
+      setMediaError("Cần tải minh chứng ATTP trước khi đăng bán. Sản phẩm chỉ hiển thị sau khi quản trị viên xác minh.");
+      toast({ title: "Thiếu minh chứng ATTP", description: "Chọn giấy chứng nhận hoặc tài liệu ATTP của sản phẩm trước khi lưu.", variant: "destructive" });
       return;
     }
     if (photos.length < 2) {
@@ -202,9 +277,9 @@ export function SellerAddProductPage() {
       toast({ title: "Thiếu hình ảnh sản phẩm", description: "Cần tối thiểu 2 hình ảnh để đăng sản phẩm.", variant: "destructive" });
       return;
     }
-    const categorySlug = form.category === "traicay" ? "trai-cay" : form.category === "raucu" ? "rau-cu" : "nong-san-khac";
     const categoryId = categories.find((category) => category.slug === categorySlug)?.id;
     if (!categoryId) { toast({ title: "Không tải được danh mục", description: "Kiểm tra API danh mục rồi thử lại.", variant: "destructive" }); return; }
+    if (priceLooksUnusual && !window.confirm(`Giá nhập khác nhiều so với giá tham khảo cùng đơn vị (${formatPrice(comparableMedian)}/${form.unit}). Bạn đã kiểm tra đúng giá chưa?`)) return;
     setIsSaving(true);
     try {
       const created = await createProduct({
@@ -215,16 +290,14 @@ export function SellerAddProductPage() {
         traceability_code: form.batchId.trim(), certification: form.quality.trim() || null,
         region: form.region.trim(), harvest_date: form.harvestDate, storage_condition: form.storage.trim(),
       });
-      if (videoFile) {
-        try {
-          await uploadSellerProductVideo(created.id, videoFile.dataUrl);
-        } catch (error) {
-          setSavedProductId(created.id);
-          toast({ title: "Sản phẩm đã lưu, tải video thất bại", description: error instanceof Error ? error.message : "Bạn có thể thử tải lại video.", variant: "destructive" });
-          return;
-        }
+      const { remaining, failed } = await uploadProductAttachments(created.id, { video: Boolean(videoFile), certificate: Boolean(certificateFile) });
+      if (failed.length) {
+        setSavedProductId(created.id);
+        setFailedAttachments(remaining);
+        toast({ title: "Sản phẩm đã lưu, còn tệp chưa tải được", description: failed.join(" · "), variant: "destructive" });
+        return;
       }
-      toast({ title: "Đã lưu sản phẩm", description: "Sản phẩm cùng thư viện ảnh/video đã được lưu." });
+      toast({ title: "Đã gửi sản phẩm xét duyệt", description: "Sản phẩm đang ẩn khỏi người mua cho đến khi quản trị viên xác minh minh chứng ATTP." });
       navigate("seller-products");
     } catch (error) {
       toast({ title: "Không thể lưu sản phẩm", description: error instanceof Error ? error.message : "Vui lòng thử lại.", variant: "destructive" });
@@ -242,9 +315,9 @@ export function SellerAddProductPage() {
         </div>
 
         {savedProductId !== null ? <section className="space-y-4 rounded-xl border bg-white p-5">
-          <p role="status">Sản phẩm đã lưu. Bạn có thể thử tải lại video hoặc quay về danh sách sản phẩm.</p>
+          <p role="status">Sản phẩm đã lưu. Tệp đính kèm chưa tải được có thể thử lại bên dưới.</p>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" disabled={isSaving} onClick={event => void handleSubmit(event)}>{isSaving ? "Đang tải video…" : "Thử tải lại video"}</Button>
+            <Button type="button" disabled={isSaving || (!failedAttachments.video && !failedAttachments.certificate)} onClick={() => void retryProductAttachments()}>{isSaving ? "Đang tải tệp…" : "Thử tải lại tệp"}</Button>
             <Button type="button" variant="outline" disabled={isSaving} onClick={() => navigate("seller-products")}>Về danh sách sản phẩm</Button>
           </div>
         </section> : <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -299,6 +372,7 @@ export function SellerAddProductPage() {
                 <div>
                   <Label className="text-xs">Giá bán (VND) *</Label>
                   <Input type="number" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} placeholder="145000" className="h-10 mt-1" required />
+                  {priceLooksUnusual && <p role="status" className="mt-1 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">Giá khác nhiều so với trung vị {formatPrice(comparableMedian)}/{form.unit} của sản phẩm cùng danh mục và đơn vị. Hãy kiểm tra trước khi đăng.</p>}
                 </div>
                 <div>
                   <Label className="text-xs">Mã sản phẩm</Label>
@@ -322,6 +396,24 @@ export function SellerAddProductPage() {
                   <Input value={form.storage} onChange={(e) => setForm({ ...form, storage: e.target.value })} placeholder="Nhiệt độ phòng, tránh ánh nắng" className="h-10 mt-1" />
                 </div>
               </div>
+            </Card>
+
+            <Card className="p-5">
+              <div className="mb-2 flex items-center gap-2">
+                <CheckCircle2 className="size-5 text-green-700" />
+                <h2 className="text-lg font-bold">Minh chứng ATTP của sản phẩm *</h2>
+                <Badge className="border-amber-200 bg-amber-50 text-amber-800" variant="outline">Bắt buộc để đăng bán</Badge>
+              </div>
+              <p className="mb-3 text-sm text-stone-600">Đính kèm giấy chứng nhận hoặc tài liệu ATTP của mặt hàng. Sản phẩm được giữ ẩn khỏi người mua cho đến khi quản trị viên xác minh. Chấp nhận PDF, JPG, PNG, WebP, tối đa 5 MB.</p>
+              <label htmlFor="product-food-safety-certificate" className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-green-200 bg-green-50 px-4 text-sm font-semibold text-green-900 hover:bg-green-100">
+                <Upload className="size-4" />{certificateFile ? "Chọn tệp khác" : "Tải minh chứng ATTP"}
+              </label>
+              <input id="product-food-safety-certificate" type="file" accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp" className="sr-only"
+                onChange={event => { void handleSelectCertificate(event.target.files?.[0]); event.currentTarget.value = ""; }} />
+              {certificateFile ? <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-stone-50 p-3 text-sm">
+                <span className="break-all">{certificateFile.name} · {(certificateFile.size / 1024).toFixed(0)} KB</span>
+                <Button type="button" variant="outline" size="sm" onClick={() => setCertificateFile(null)}><Trash2 className="mr-1 size-3.5" />Gỡ tệp</Button>
+              </div> : <p className="mt-2 text-xs text-amber-800">Chưa chọn minh chứng. Không thể đăng sản phẩm khi thiếu hồ sơ ATTP.</p>}
             </Card>
 
             {/* Hình ảnh + Video + AI */}
@@ -448,6 +540,7 @@ export function SellerAddProductPage() {
               <Button type="submit" disabled={isSaving || photos.length < 2} size="lg" className="flex-1 h-12 bg-green-600 hover:bg-green-700 shadow-lg shadow-green-600/30 disabled:opacity-50">
                 <Plus className="size-5 mr-2" /> {isSaving ? "Đang lưu…" : "Lưu sản phẩm"}
               </Button>
+              <Button type="button" variant="outline" size="lg" className="h-12" onClick={() => setPreviewOpen(true)}>Xem trước</Button>
               <Button type="button" variant="outline" size="lg" className="h-12 px-6" onClick={() => navigate("seller-products")}>
                 Hủy
               </Button>
@@ -483,6 +576,15 @@ export function SellerAddProductPage() {
               </div>
             </Card>
           </div>
+          {previewOpen && <div className="fixed inset-0 z-[100] grid place-items-center overflow-y-auto bg-black/50 p-4" onClick={() => setPreviewOpen(false)}>
+            <section role="dialog" aria-modal="true" aria-labelledby="seller-product-preview-title" className="my-auto w-full max-w-xl rounded-2xl bg-white p-5 shadow-xl" onClick={event => event.stopPropagation()}>
+              <div className="mb-4 flex items-start justify-between gap-3"><div><h2 id="seller-product-preview-title" className="text-xl font-bold">Xem trước sản phẩm</h2><p className="text-xs text-stone-500">Đối chiếu nội dung sẽ hiển thị trên trang người mua.</p></div><Button type="button" variant="outline" onClick={() => setPreviewOpen(false)}>Đóng</Button></div>
+              <div className="overflow-hidden rounded-xl border"><div className="grid grid-cols-2 gap-1 bg-stone-100 p-1 sm:grid-cols-4">{photos.slice(0, 4).map((photo, index) => <img key={photo.id} src={photo.dataUrl} alt={`Ảnh xem trước ${index + 1}`} className="aspect-square w-full rounded-lg object-cover" />)}{!photos.length && <div className="col-span-2 grid aspect-square place-items-center text-sm text-stone-500">Chưa có ảnh</div>}</div>
+                <div className="space-y-2 p-4"><Badge>{categories.find(category => category.slug === categorySlug)?.name || "Nông sản"}</Badge><h3 className="text-lg font-bold">{form.name.trim() || "Tên sản phẩm"}</h3><p className="text-xl font-bold text-green-800">{form.price ? formatPrice(Number(form.price)) : "Chưa nhập giá"} {form.unit ? `/ ${form.unit}` : ""}</p><p className="text-sm text-stone-600">{form.origin || "Chưa khai báo nơi xuất xứ"}{form.region ? ` · ${form.region}` : ""}</p><p className="text-sm text-stone-600">Còn {form.quantity || 0} {form.unit}</p>{form.quality && <Badge variant="outline">{form.quality} · Người bán khai báo</Badge>}{certificateFile && <p className="text-xs font-semibold text-amber-800">Minh chứng ATTP đã chọn: {certificateFile.name} · chờ quản trị viên duyệt</p>}{form.desc && <p className="whitespace-pre-wrap text-sm">{form.desc}</p>}{videoFile && <p className="text-xs font-semibold text-green-800">Có video giới thiệu: {videoFile.name}</p>}</div>
+              </div>
+              <div className="mt-4 flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setPreviewOpen(false)}>Quay lại chỉnh sửa</Button><Button type="submit" disabled={isSaving || photos.length < 2}>{isSaving ? "Đang lưu…" : "Đăng sản phẩm"}</Button></div>
+            </section>
+          </div>}
         </form>}
       </div>
     </SellerLayout>

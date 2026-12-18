@@ -266,7 +266,7 @@ export function LandingPage() {
       </section>
 
       {/* How it works - 2 flows */}
-      <section className="py-16 lg:py-24 bg-stone-50">
+      <section className="py-16 lg:py-24 bg-stone-50 overflow-x-clip">
         <div className="max-w-7xl mx-auto px-4">
           <div className="text-center max-w-2xl mx-auto mb-12">
             <Badge variant="secondary" className="mb-3">Quy trình minh bạch</Badge>

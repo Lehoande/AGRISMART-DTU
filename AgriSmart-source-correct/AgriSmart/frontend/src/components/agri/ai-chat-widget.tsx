@@ -1,11 +1,12 @@
 "use client";
 
+import ReactMarkdown from "react-markdown";
+
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { useRouter } from "next/navigation";
-import ReactMarkdown from "react-markdown";
+import { usePathname, useRouter } from "next/navigation";
 import { ChatAccess } from "@/components/agri/buyer-seller-chat";
-import { apiRequest, getAuthToken } from "@/lib/api-client";
+import { apiRequest, getApiProducts, getAuthToken } from "@/lib/api-client";
 import { useNav } from "@/lib/nav-store";
 import {
   Bot,
@@ -49,18 +50,25 @@ const SUGGESTIONS = [
 
 export function AIChatWidget() {
   const reduceMotion = useReducedMotion();
+  const pathname = usePathname();
+  const isAdminPortal = pathname === "/admin" || pathname.startsWith("/admin/");
   const [isOpen, setIsOpen] = useState(false);
   const [tab, setTab] = useState<"ai" | "inbox">("ai");
-  const [target, setTarget] = useState<{ productId?: number; sellerId?: number }>({});
+  const [target, setTarget] = useState<{ productId?: number; sellerId?: number; orderId?: number; conversationId?: number; messageId?: number }>({});
   const [unreadCount, setUnreadCount] = useState(0);
   const [sessionRevision, setSessionRevision] = useState(0);
   const navigate = useNav(state => state.navigate);
   const router = useRouter();
 
   useEffect(() => {
+    if (isAdminPortal) {
+      setTab("ai");
+      setTarget({});
+    }
     const controller = new AbortController();
     let requestId = 0;
     function refresh() {
+      if (isAdminPortal) { setUnreadCount(0); return; }
       const token = getAuthToken();
       const id = ++requestId;
       if (!token) { setUnreadCount(0); return; }
@@ -74,7 +82,8 @@ export function AIChatWidget() {
       refresh();
     }
     function openInbox(event: Event) {
-      setTarget((event as CustomEvent<{ productId?: number; sellerId?: number }>).detail ?? {});
+      if (isAdminPortal) return;
+      setTarget((event as CustomEvent<{ productId?: number; sellerId?: number; orderId?: number; conversationId?: number; messageId?: number }>).detail ?? {});
       setTab("inbox");
       setIsOpen(true);
       refresh();
@@ -93,7 +102,35 @@ export function AIChatWidget() {
       window.removeEventListener("agrismart-auth-updated", authChanged);
       window.removeEventListener("storage", authChanged);
     };
-  }, []);
+  }, [isAdminPortal]);
+
+  useEffect(() => {
+    if (isAdminPortal) return;
+    const openProduct = (event: Event) => {
+      const id = Number((event as CustomEvent<{ id?: number }>).detail?.id);
+      if (Number.isSafeInteger(id) && id > 0) { setIsOpen(false); navigate("buyer-product-detail", { productId: String(id) }); }
+    };
+    const openShop = (event: Event) => {
+      const id = Number((event as CustomEvent<{ id?: number }>).detail?.id);
+      if (Number.isSafeInteger(id) && id > 0) { setIsOpen(false); router.push(`/gian-hang/${id}`); }
+    };
+    const openOrder = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: number; sellerView?: boolean }>).detail;
+      const id = Number(detail?.id);
+      if (Number.isSafeInteger(id) && id > 0) {
+        setIsOpen(false);
+        navigate(detail?.sellerView ? "seller-orders" : "buyer-order-tracking", { orderId: String(id) });
+      }
+    };
+    window.addEventListener("agrismart-chat-open-product", openProduct);
+    window.addEventListener("agrismart-chat-open-shop", openShop);
+    window.addEventListener("agrismart-chat-open-order", openOrder);
+    return () => {
+      window.removeEventListener("agrismart-chat-open-product", openProduct);
+      window.removeEventListener("agrismart-chat-open-shop", openShop);
+      window.removeEventListener("agrismart-chat-open-order", openOrder);
+    };
+  }, [isAdminPortal, navigate, router]);
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -142,6 +179,7 @@ export function AIChatWidget() {
     } catch {
       // Fallback thông minh nếu API bận
       let fallbackText = "";
+      let fallbackDisclaimer = "Phản hồi dự phòng tự động của hệ thống.";
       const lower = query.toLowerCase();
       const isOutOfScope = /(lập trình|code|python|javascript|toán|lịch sử|chính trị|thời tiết|chữa bệnh|thuốc|bác sĩ|chứng khoán|đầu tư|tiền ảo|crypto)/i.test(lower);
 
@@ -151,6 +189,25 @@ export function AIChatWidget() {
         fallbackText = "Chính sách giao hàng của AgriSmart:\n• **Phí ship tiêu chuẩn:** 25.000 ₫ toàn quốc (hỗ trợ 34 tỉnh/thành phố).\n• **Miễn phí vận chuyển:** Cho đơn hàng từ 250.000 ₫ trở lên. 🚚";
       } else if (lower.includes("thanh toán") || lower.includes("tiền")) {
         fallbackText = "AgriSmart hỗ trợ 2 phương thức thanh toán an toàn:\n1. Thanh toán khi nhận hàng (COD).\n2. Chuyển khoản ngân hàng qua mã VietQR tự động.";
+      } else if (/(đánh giá|đáng giá|review|xếp hạng|rating)/i.test(lower)) {
+        try {
+          const products = await getApiProducts();
+          const bestRated = products
+            .filter((product) => Number(product.stock) > 0 && Number(product.reviews) > 0 && Number(product.rating) >= 4)
+            .sort((a, b) => Number(b.rating) - Number(a.rating) || Number(b.reviews) - Number(a.reviews))
+            .slice(0, 5);
+          if (bestRated.length) {
+            fallbackText = `Dạ, đây là một số sản phẩm đang bán được người mua đánh giá tốt:\n\n${bestRated.map((product) =>
+              `• **${product.name}** — ${Number(product.rating).toFixed(1)}/5 (${Number(product.reviews)} đánh giá), ${new Intl.NumberFormat("vi-VN").format(Number(product.price))} ₫/${product.unit}${product.origin ? ` · ${product.origin}` : ""}`,
+            ).join("\n")}\n\nBạn có thể mở mục Sản phẩm để xem chi tiết và nhận xét.`;
+            fallbackDisclaimer = "Điểm trung bình và số lượt đánh giá lấy từ nhận xét sản phẩm trên AgriSmart.";
+          } else {
+            fallbackText = "Hiện chưa có sản phẩm còn hàng với đủ đánh giá để mình xếp hạng đáng tin cậy. Bạn có thể xem các sản phẩm đang bán trong mục Sản phẩm.";
+            fallbackDisclaimer = "Đã kiểm tra dữ liệu sản phẩm đang bán trên AgriSmart.";
+          }
+        } catch {
+          fallbackText = "Mình chưa lấy được dữ liệu đánh giá sản phẩm lúc này. Bạn thử gửi lại sau nhé.";
+        }
       } else if (lower.includes("rau") || lower.includes("cải")) {
         fallbackText = "Hiện sàn đang mở bán **Rau cải xanh hữu cơ** từ Đà Lạt (28.000 ₫/kg), thu hoạch tươi trong ngày, còn tồn 80 kg. Bạn có thể thêm vào giỏ hàng ngay nhé! 🥬";
       } else if (lower.includes("cam") || lower.includes("trái cây") || lower.includes("chuối")) {
@@ -166,7 +223,7 @@ export function AIChatWidget() {
         sender: "ai",
         text: fallbackText,
         time: new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }),
-        disclaimer: "Phản hồi dự phòng tự động của hệ thống.",
+        disclaimer: fallbackDisclaimer,
       };
       setMessages((prev) => [...prev, aiMsg]);
       if (!isOpen) setHasUnread(true);
@@ -260,14 +317,14 @@ export function AIChatWidget() {
 
           <div className="flex shrink-0 gap-2 border-b border-border bg-card px-4 py-2">
             <Button type="button" size="sm" variant={tab === "ai" ? "secondary" : "ghost"} aria-pressed={tab === "ai"} onClick={() => setTab("ai")}>Trợ lý AI</Button>
-            <Button type="button" size="sm" variant={tab === "inbox" ? "secondary" : "ghost"} aria-pressed={tab === "inbox"}
+            {!isAdminPortal && <Button type="button" size="sm" variant={tab === "inbox" ? "secondary" : "ghost"} aria-pressed={tab === "inbox"}
               onClick={() => { setTarget({}); setTab("inbox"); }}>
               Tin nhắn {unreadCount > 0 && <span className="rounded-full bg-amber-400 px-1.5 text-xs font-bold text-green-950">{unreadCount > 99 ? "99+" : unreadCount}</span>}
-            </Button>
+            </Button>}
           </div>
-          {tab === "inbox" ? (
+          {tab === "inbox" && !isAdminPortal ? (
             <div className="min-h-0 flex-1 overflow-auto p-3">
-              <ChatAccess key={`${sessionRevision}:${target.productId ?? ""}:${target.sellerId ?? ""}`} {...target} split
+              <ChatAccess key={`${sessionRevision}:${target.productId ?? ""}:${target.sellerId ?? ""}:${target.orderId ?? ""}:${target.conversationId ?? ""}:${target.messageId ?? ""}`} {...target} split
                 onLogin={() => { setIsOpen(false); navigate("login"); if (window.location.pathname !== "/") router.push("/"); }} />
             </div>
           ) : <>
@@ -285,9 +342,13 @@ export function AIChatWidget() {
                       : "rounded-tl-xs border border-stone-200/90 bg-white text-stone-800"
                   }`}
                 >
-                  <div className="markdown-message">
-                    <ReactMarkdown skipHtml disallowedElements={["img"]}>{msg.text}</ReactMarkdown>
-                  </div>
+                  {msg.sender === "ai" ? (
+                    <div className="break-words [&_h1]:font-bold [&_h2]:font-bold [&_h3]:font-bold [&_strong]:font-bold [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5 [&_p]:whitespace-pre-line">
+                      <ReactMarkdown skipHtml disallowedElements={["img"]}>
+                        {msg.text.replace(/(^|\n)•\s+/g, "$1- ")}
+                      </ReactMarkdown>
+                    </div>
+                  ) : <p className="whitespace-pre-line">{msg.text}</p>}
                 </div>
                 {msg.disclaimer && (
                   <span className="mt-1 max-w-[85%] text-[10px] text-stone-400">

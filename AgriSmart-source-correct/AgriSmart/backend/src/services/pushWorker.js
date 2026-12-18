@@ -44,7 +44,7 @@ async function processJob(id) {
   if (!claim.affectedRows) return;
 
   const [[job]] = await pool.query(
-    `SELECT j.*, d.token, d.active, (d.user_id = n.user_id) AS same_user, n.user_id, n.order_id, u.role
+    `SELECT j.*, d.token, d.active, (d.user_id = n.user_id) AS same_user, n.user_id, n.order_id, n.conversation_id, n.message_id, u.role
      FROM push_outbox j JOIN push_devices d ON d.id = j.device_id JOIN notifications n ON n.id = j.notification_id
      JOIN users u ON u.id = n.user_id WHERE j.id = ?`, [id],
   );
@@ -60,7 +60,7 @@ async function processJob(id) {
     const data = await expo('/send', [{
       to: job.token, title: 'AgriSmart', body: 'Bạn có cập nhật mới. Mở AgriSmart để xem.',
       channelId: 'orders', sound: 'default', ttl: 3600,
-      data: { kind: 'agri-update', ...(job.order_id ? { orderId: Number(job.order_id) } : {}) },
+      data: { kind: 'agri-update', ...(job.order_id ? { orderId: Number(job.order_id) } : {}), ...(job.conversation_id ? { conversationId: Number(job.conversation_id) } : {}), ...(job.message_id ? { messageId: Number(job.message_id) } : {}) },
     }]);
     const ticket = data[0];
     if (ticket?.status !== 'ok' || !ticket.id) return finish(job, ticket);

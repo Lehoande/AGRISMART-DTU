@@ -24,6 +24,7 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
 export const COMPLAINT_STATUS_LABELS: Record<string, string> = {
   submitted: "Đã gửi",
   investigating: "Đang xác minh",
+  needs_info: "Cần bổ sung thông tin",
   resolved: "Đã xử lý",
   rejected: "Không chấp nhận",
   undetermined: "Chưa xác định nguyên nhân",

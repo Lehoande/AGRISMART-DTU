@@ -129,10 +129,11 @@ export function BuyerCartPage() {
                       <button
                         type="button"
                         aria-label={`Xóa ${item.product.name} khỏi giỏ hàng`}
+                        title={`Xóa ${item.product.name} khỏi giỏ hàng`}
                         onClick={() => removeItem(item.product.id)}
                         className="text-stone-400 hover:text-red-500 p-1"
                       >
-                        <Trash2 className="size-4" />
+                        <Trash2 aria-hidden="true" className="size-4" />
                       </button>
                     </div>
 

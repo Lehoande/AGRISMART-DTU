@@ -27,8 +27,7 @@ import {
 } from "@/lib/agri-data";
 import { ProductCard } from "@/components/agri/product-card";
 import { BuyerHeader } from "@/components/agri/buyer-header";
-import { HomeQrButton } from "@/components/agri/home-qr-button";
-import { getApiCategories, getApiProducts, getPublicReviews, getPublicStats, type ApiCategory, type PublicReview } from "@/lib/api-client";
+import { getApiCategories, getApiProductsPage, getApiProductFilters, getPublicReviews, getPublicStats, type ApiCategory, type PublicReview } from "@/lib/api-client";
 import { mapApiProduct } from "@/lib/product-mapper";
 
 export function BuyerHomePage() {
@@ -37,6 +36,7 @@ export function BuyerHomePage() {
   const navigate = useNav((s) => s.navigate);
   const [homeProducts, setHomeProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<ApiCategory[]>([]);
+  const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
   const [reviews, setReviews] = useState<PublicReview[]>([]);
   const [publicStats, setPublicStats] = useState({ buyers: 0, sellers: 0, products: 0, reviews: 0 });
   const [loading, setLoading] = useState(true);
@@ -44,14 +44,15 @@ export function BuyerHomePage() {
 
   useEffect(() => {
     let active = true;
-    Promise.allSettled([getApiProducts(), getApiCategories(), getPublicStats(), getPublicReviews()]).then((results) => {
+    Promise.allSettled([getApiProductsPage({ limit: 24, offset: 0 }), getApiCategories(), getPublicStats(), getPublicReviews(), getApiProductFilters()]).then((results) => {
       if (!active) return;
-      const [productResult, categoryResult, statsResult, reviewResult] = results;
-      if (productResult.status === "fulfilled") setHomeProducts(productResult.value.map(mapApiProduct));
+      const [productResult, categoryResult, statsResult, reviewResult, filtersResult] = results;
+      if (productResult.status === "fulfilled") setHomeProducts(productResult.value.items.map(mapApiProduct));
       else setLoadError(productResult.reason instanceof Error ? productResult.reason.message : "Không tải được sản phẩm.");
       if (categoryResult.status === "fulfilled") setCategories(categoryResult.value);
       if (statsResult.status === "fulfilled") setPublicStats(statsResult.value);
       if (reviewResult.status === "fulfilled") setReviews(reviewResult.value);
+      if (filtersResult.status === "fulfilled") setCategoryCounts(filtersResult.value.categoryCounts || {});
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, []);
@@ -110,16 +111,6 @@ export function BuyerHomePage() {
                     Mua nông sản
                     <ArrowRight className="size-4 ml-2" />
                   </Button>
-                  <Button
-                    size="lg"
-                    variant="outline"
-                    onClick={() => navigate("buyer-ai-center")}
-                    className="bg-white/10 hover:bg-white/20 backdrop-blur text-white font-semibold border-white/20 h-13 px-6"
-                  >
-                    <Brain className="size-4 mr-2" />
-                    Khám phá AI
-                  </Button>
-                  <HomeQrButton />
                 </div>
               </div>
             </motion.div>
@@ -226,7 +217,7 @@ export function BuyerHomePage() {
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
             {categories.map((cat) => {
               const CategoryIcon = cat.slug.includes("rau") ? Carrot : cat.slug.includes("trai") ? Apple : Wheat;
-              const categoryCount = homeProducts.filter((product) => product.categorySlug === cat.slug).length;
+              const categoryCount = categoryCounts[cat.slug] || 0;
               return (
               <button
                 key={cat.slug}
@@ -292,7 +283,7 @@ export function BuyerHomePage() {
               <div className="bg-white/10 backdrop-blur rounded-2xl p-5 border border-white/20">
                 <div className="text-xs text-amber-300 mb-2 font-semibold">Dữ liệu đang hoạt động</div>
                 <div className="space-y-2 text-sm">
-                  <div className="bg-white/5 p-3 rounded-lg">{homeProducts.length} sản phẩm đang mở bán</div>
+                  <div className="bg-white/5 p-3 rounded-lg">{publicStats.products} sản phẩm đang mở bán</div>
                   <div className="bg-white/5 p-3 rounded-lg">{categories.length} danh mục trong hệ thống</div>
                   <div className="bg-white/5 p-3 rounded-lg">Gợi ý được xếp hạng từ tồn kho và tương tác có sẵn</div>
                 </div>

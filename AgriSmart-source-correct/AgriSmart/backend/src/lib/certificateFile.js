@@ -67,6 +67,19 @@ function parseCertificateDataUrl(dataUrl, rawFileName) {
   if (buffer.length > MAX_CERT_BYTES) {
     throw new AppError(413, 'Dung lượng tệp tối đa là 5 MB.');
   }
+  return parseCertificateBuffer(buffer, mimeType, rawFileName);
+}
+
+function parseCertificateBuffer(buffer, mimeType, rawFileName) {
+  if (!ALLOWED_MIMES[mimeType]) {
+    throw new AppError(400, 'Định dạng không hợp lệ. Chỉ chấp nhận PDF, JPG, PNG hoặc WebP.');
+  }
+  if (!Buffer.isBuffer(buffer) || !buffer.length) {
+    throw new AppError(400, 'Tệp chứng chỉ trống.');
+  }
+  if (buffer.length > MAX_CERT_BYTES) {
+    throw new AppError(413, 'Dung lượng tệp tối đa là 5 MB.');
+  }
   if (!matchesMagicBytes(mimeType, buffer)) {
     throw new AppError(400, 'Nội dung tệp không khớp với định dạng ảnh hoặc PDF hợp lệ.');
   }
@@ -79,4 +92,4 @@ function parseCertificateDataUrl(dataUrl, rawFileName) {
   };
 }
 
-module.exports = { MAX_CERT_BYTES, parseCertificateDataUrl };
+module.exports = { MAX_CERT_BYTES, parseCertificateDataUrl, parseCertificateBuffer, ALLOWED_MIMES, matchesMagicBytes };

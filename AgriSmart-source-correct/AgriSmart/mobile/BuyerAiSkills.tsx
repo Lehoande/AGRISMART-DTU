@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { agriTheme } from './theme';
 import { Alert, BackHandler, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 type CustomSkill = { id: string; title: string; instructions: string };
@@ -234,7 +235,7 @@ const styles = StyleSheet.create({
   category: { paddingVertical: 12, borderBottomWidth: 3, borderBottomColor: 'transparent' },
   categoryActive: { borderBottomColor: '#268253' },
   categoryLabel: { fontSize: 14, color: '#516259' },
-  categoryLabelActive: { color: '#14532d', fontWeight: '800' },
+  categoryLabelActive: { color: agriTheme.color.primaryHover, fontWeight: '800' },
   libraryFilters: { paddingHorizontal: 16, paddingTop: 12, gap: 8 },
   libraryFilter: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, borderColor: 'transparent', backgroundColor: '#edf1ed' },
   libraryFilterActive: { borderColor: '#44946a', backgroundColor: '#e6f4e9' },
@@ -244,7 +245,7 @@ const styles = StyleSheet.create({
   cardBody: { flex: 1, gap: 6, paddingVertical: 3 },
   title: { color: '#19362a', fontSize: 16, fontWeight: '800' },
   description: { color: '#52645a', fontSize: 14, lineHeight: 21 },
-  save: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#196d44' },
+  save: { width: 44, height: 44, borderRadius: agriTheme.control.radius, alignItems: 'center', justifyContent: 'center', backgroundColor: agriTheme.color.primary },
   saved: { backgroundColor: '#e6f2e9' },
   overlay: { flex: 1, justifyContent: 'flex-end', backgroundColor: '#10241880' },
   sheet: { maxHeight: '77%', borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: '#fff', overflow: 'hidden' },

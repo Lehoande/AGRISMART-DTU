@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { DollarSign, Package, ShoppingCart, Warehouse, AlertCircle, Clock, Eye, PackageCheck } from "lucide-react";
+import { DollarSign, Package, ShoppingCart, Warehouse, AlertCircle, Clock, Eye, PackageCheck, Star } from "lucide-react";
 import { SellerLayout } from "@/components/agri/seller-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,13 @@ type Summary = {
   revenue: number;
   units_sold?: number;
   total_visits?: number;
+  total_views?: number;
+  completed_paid_orders?: number;
+  pending_orders?: number;
+  processing_orders?: number;
+  review_count?: number;
+  average_rating?: number;
+  complaint_count?: number;
   seller: {
     farm_name: string;
     status: string;
@@ -60,10 +67,13 @@ export function SellerDashboardPage() {
 
   if (needsStore) return <SellerLayout><main className="mx-auto max-w-2xl rounded-2xl border bg-white p-6"><h1 className="text-2xl font-bold">Bạn chưa có gian hàng</h1><p className="mt-2 text-sm text-stone-600">Tài khoản hiện tại là tài khoản người mua. Hãy tạo gian hàng để kích hoạt quyền người bán và xem bảng điều khiển.</p><Button className="mt-5" onClick={() => navigate("seller-signup")}>Tạo gian hàng</Button></main></SellerLayout>;
   const metrics = [
-    { label: "Doanh thu trên đơn hợp lệ", value: formatPrice(Number(summary?.revenue || 0)), icon: DollarSign, tone: "bg-green-50 text-green-700" },
+    { label: "Doanh thu đơn giao xong đã thanh toán", value: formatPrice(Number(summary?.revenue || 0)), icon: DollarSign, tone: "bg-green-50 text-green-700" },
     { label: "Đơn có sản phẩm của bạn", value: String(summary?.orders || 0), icon: ShoppingCart, tone: "bg-amber-50 text-amber-700" },
     { label: "Sản phẩm đã bán", value: String(summary?.units_sold || 0), icon: PackageCheck, tone: "bg-emerald-50 text-emerald-700" },
     { label: "Lượt truy cập gian hàng", value: String(summary?.total_visits || 0), icon: Eye, tone: "bg-sky-50 text-sky-700" },
+    { label: "Lượt xem sản phẩm", value: String(summary?.total_views || 0), icon: Eye, tone: "bg-cyan-50 text-cyan-700" },
+    { label: "Điểm đánh giá", value: `${Number(summary?.average_rating || 0).toFixed(1)} ★ · ${summary?.review_count || 0}`, icon: Star, tone: "bg-amber-50 text-amber-700" },
+    { label: "Khiếu nại liên quan", value: String(summary?.complaint_count || 0), icon: AlertCircle, tone: "bg-red-50 text-red-700" },
     { label: "Sản phẩm đang bán", value: String(summary?.products || 0), icon: Package, tone: "bg-lime-50 text-lime-700" },
     { label: "Tổng tồn kho", value: String(summary?.inventory_units || 0), icon: Warehouse, tone: "bg-stone-100 text-stone-700" },
   ];
@@ -91,6 +101,8 @@ export function SellerDashboardPage() {
         </p>
       </div>
     )}
+    {summary?.seller?.status === "needs_update" && <div className="rounded-xl border border-amber-300 bg-amber-50 p-4"><b className="text-sm text-amber-900">Hồ sơ cần bổ sung</b><p className="mt-1 text-xs text-amber-800">{summary.seller.review_note || "Vui lòng cập nhật hồ sơ CCCD hoặc giấy tờ ATTP theo yêu cầu."}</p><Button size="sm" variant="outline" className="mt-3" onClick={() => navigate("seller-profile")}>Cập nhật hồ sơ</Button></div>}
+    {summary?.seller?.status === "suspended" && <div className="rounded-xl border border-red-300 bg-red-50 p-4"><b className="text-sm text-red-900">Gian hàng đang tạm khóa</b><p className="mt-1 text-xs text-red-800">{summary.seller.review_note || "Liên hệ quản trị viên để biết thêm thông tin."}</p></div>}
     {summary?.seller?.status === "rejected" && (
       <div className="rounded-xl border border-red-300 bg-red-50 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">

@@ -12,7 +12,7 @@ router.use(auth());
 router.get('/', asyncHandler(async (req, res) => {
   const unread = req.query.unreadOnly === 'true' ? 'AND is_read = 0' : '';
   const [items] = await pool.query(
-    `SELECT id, type, title, message, order_id, is_read, created_at FROM notifications
+    `SELECT id, type, title, message, order_id, conversation_id, message_id, is_read, created_at FROM notifications
      WHERE user_id = ? ${unread} ORDER BY id DESC LIMIT 100`, [req.user.id]);
   const [[{ unread_count }]] = await pool.query('SELECT COUNT(*) AS unread_count FROM notifications WHERE user_id = ? AND is_read = 0', [req.user.id]);
   res.json({ unread_count, items: items.map((n) => ({ ...n, is_read: Boolean(n.is_read) })) });

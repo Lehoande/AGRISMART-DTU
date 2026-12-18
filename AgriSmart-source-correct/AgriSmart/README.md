@@ -5,7 +5,7 @@
 - `frontend/`: giao diện Next.js (đã đưa ra đúng cấp, không còn nằm trong `agrismart-ai-source (1)`).
 - `backend/`: Express API kết nối MySQL.
 - `database/`: schema và migration SQL.
-- `ai-service/`: dịch vụ gợi ý Python/FastAPI.
+- `ai-service/`: bản FastAPI độc lập để thử nghiệm; backend web không phụ thuộc thư mục này.
 
 Không đưa `node_modules`, `.next`, file `.env` chứa bí mật vào source bàn giao. Cấu hình mẫu được cung cấp bằng `.env.example` và `.env.local.example`.
 
@@ -62,7 +62,13 @@ Mở `http://localhost:3000`.
 
 Frontend dùng `src/lib/api-client.ts` để gọi Express API. Những dữ liệu mẫu còn ở các trang demo không được xem là số liệu vận hành; các màn hình kết nối API sẽ báo lỗi khi backend không sẵn sàng.
 
-## 4. Chạy AI service (tùy chọn)
+## 4. Chức năng gợi ý sản phẩm
+
+Backend Node.js tự chạy gợi ý theo danh mục và tồn kho, cùng chức năng rà soát dữ liệu sản phẩm bằng bộ quy tắc minh bạch. Không cần chạy FastAPI riêng cho website hoặc khi triển khai backend lên Vercel. Đây chưa phải mô hình học máy; hệ thống không phân tích ảnh, xác minh chứng nhận hoặc chất lượng nông sản.
+
+Các bản nháp mô tả và trả lời do Gemini tạo là chức năng riêng; nếu cần, cấu hình `GEMINI_API_KEY` trực tiếp ở backend. Khi chưa cấu hình Gemini, gợi ý sản phẩm và rà soát dữ liệu vẫn hoạt động bằng quy tắc tích hợp.
+
+Thư mục `ai-service/` còn được giữ cho thử nghiệm độc lập. Chỉ cần chạy nó nếu đang phát triển riêng FastAPI:
 
 ```bash
 cd ai-service
@@ -75,8 +81,6 @@ Kích hoạt môi trường ảo, sau đó:
 pip install -r requirements.txt
 uvicorn main:app --reload --port 8001
 ```
-
-Backend gọi AI service tại `http://localhost:8001` (đặt trong `backend/.env`). Dịch vụ cung cấp xếp hạng gợi ý theo quy tắc và lịch sử tương tác, cùng công cụ rà soát dữ liệu sản phẩm. Đây chưa phải mô hình học máy; hệ thống không phân tích ảnh, xác minh chứng nhận hoặc chất lượng nông sản. Nếu dịch vụ dừng, API gợi ý dùng phương án dự phòng theo danh mục và tồn kho.
 
 ## Lưu ý
 
@@ -99,5 +103,5 @@ Backend gọi AI service tại `http://localhost:8001` (đặt trong `backend/.e
 2. Cấu hình `NEXT_PUBLIC_API_URL` ở frontend nếu backend không chạy tại `http://localhost:4000/api`.
 3. Để thử VNPay/MoMo, dùng credentials sandbox do nhà cung cấp cấp và URL callback công khai trỏ tới backend đang chạy. Thanh toán online chưa thể kiểm tra đầu-cuối chỉ bằng localhost.
 4. Sổ địa chỉ đã lưu, phí vận chuyển theo khu vực/khối lượng, và quy trình hợp đồng điện tử chưa được kết nối.
-5. Dịch vụ `ai-service` hiện là thuật toán gợi ý dựa trên luật (rule-based), không phải mô hình AI đã huấn luyện. Không dùng số liệu hoạt động giả lập trong trang AI Center làm số liệu thực tế.
+5. Gợi ý và rà soát sản phẩm dùng quy tắc xác định; không phải mô hình AI đã huấn luyện. Không dùng số liệu hoạt động giả lập trong trang AI Center làm số liệu thực tế.
 6. Cần cấu hình MySQL và credentials sandbox để kiểm tra tích hợp đầu-cuối với dữ liệu thật.

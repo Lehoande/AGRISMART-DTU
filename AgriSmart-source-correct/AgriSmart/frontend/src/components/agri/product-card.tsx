@@ -34,6 +34,10 @@ export function ProductCard({ product, onOpen }: { product: Product; onOpen?: ()
 
   const handleAdd = (e?: React.MouseEvent) => {
     e?.stopPropagation();
+    if (product.hasVariants) {
+      openDetail();
+      return;
+    }
     addItem(product);
     toast({
       title: "Đã thêm vào giỏ hàng",
@@ -111,7 +115,7 @@ export function ProductCard({ product, onOpen }: { product: Product; onOpen?: ()
             <span className="text-stone-400">({product.reviews} đánh giá)</span>
             </> : <span className="text-stone-400">Chưa có đánh giá</span>}
             <span className="mx-1 text-stone-300">·</span>
-            <span className="text-green-600 font-medium">Còn {product.stock}</span>
+            <span className="text-green-600 font-medium">{product.stock > 0 ? `Còn ${product.stock}` : product.hasVariants ? "Còn quy cách" : "Hết hàng"}</span>
           </div>
         </div>
       </div>
@@ -148,11 +152,11 @@ export function ProductCard({ product, onOpen }: { product: Product; onOpen?: ()
           </Button>
           <Button
             size="sm"
-            disabled={product.stock <= 0}
+            disabled={product.stock <= 0 && !product.hasVariants}
             onClick={handleAdd}
             className="bg-green-600 hover:bg-green-700 text-xs font-bold h-9 rounded-xl shadow-xs disabled:opacity-50"
           >
-            <ShoppingCart className="size-3.5 mr-1" /> {product.stock > 0 ? "Thêm" : "Hết hàng"}
+            <ShoppingCart className="size-3.5 mr-1" /> {product.hasVariants ? "Chọn cỡ" : product.stock > 0 ? "Thêm" : "Hết hàng"}
           </Button>
         </div>
       </div>

@@ -27,7 +27,7 @@ import { useNav } from "@/lib/nav-store";
 import { sellerAgreementSections } from "@/lib/seller-agreement";
 import { SellerContractDocument } from "@/components/agri/seller-contract-document";
 import { BuyerContractDocument } from "@/components/agri/buyer-contract-document";
-import { confirmWebRecovery, requestWebRecovery, getAuthToken, loginApi, logoutApi, onboardSellerApi, registerApi, registerSellerApi, verifyLoginTwoFactor } from "@/lib/api-client";
+import { confirmWebRecovery, requestWebRecovery, getAuthToken, loginApi, logoutApi, onboardSellerApi, registerApi, registerSellerApi, verifyLoginTwoFactor, type SellerFoodSafetyRegistrationSubmission } from "@/lib/api-client";
 import { CommuneAutocomplete, DistrictAutocomplete, hasDistrictOptions, ProvinceAutocomplete } from "@/components/agri/province-autocomplete";
 
 export function LoginPage() {
@@ -370,6 +370,20 @@ function compressIdCardImage(file: File): Promise<string> {
   });
 }
 
+function readFoodSafetyFile(file: File): Promise<{ fileName: string; fileData: string }> {
+  const allowed = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+  if (!allowed.includes(file.type)) return Promise.reject(new Error("Chỉ nhận PDF, JPG, PNG hoặc WebP."));
+  if (file.size > 5 * 1024 * 1024) return Promise.reject(new Error("Tệp ATTP tối đa 5 MB."));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === "string"
+      ? resolve({ fileName: file.name, fileData: reader.result })
+      : reject(new Error("Không đọc được tệp chứng nhận."));
+    reader.onerror = () => reject(new Error("Không đọc được tệp chứng nhận."));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function SellerSignupPage() {
   const navigate = useNav((s) => s.navigate);
   const [signupError, setSignupError] = useState("");
@@ -385,6 +399,13 @@ export function SellerSignupPage() {
   const [bankName, setBankName] = useState("");
   const [bankAccountNo, setBankAccountNo] = useState("");
   const [taxId, setTaxId] = useState("");
+  const [foodSafetyKind, setFoodSafetyKind] = useState<"certificate" | "exemption">("certificate");
+  const [foodSafetyFile, setFoodSafetyFile] = useState<{ fileName: string; fileData: string } | null>(null);
+  const [certificateNumber, setCertificateNumber] = useState("");
+  const [certificateIssuer, setCertificateIssuer] = useState("");
+  const [certificateIssuedAt, setCertificateIssuedAt] = useState("");
+  const [certificateExpiresAt, setCertificateExpiresAt] = useState("");
+  const [exemptionBasis, setExemptionBasis] = useState("");
   const farmNameSuggestions = [
     { name: "HTX Nông nghiệp Ngọc Hoàng", area: "Sơn La", source: "https://vca.org.vn/gio-g-truy-xuat-nguon-goc-hop-tac-xa-chay-dua-so-hoa-du-lieu-vung-trong-video34093.html" },
     { name: "HTX Dịch vụ nông lâm nghiệp Bình Sơn", area: "Thanh Hóa", source: "https://vca.org.vn/gio-g-truy-xuat-nguon-goc-hop-tac-xa-chay-dua-so-hoa-du-lieu-vung-trong-video34093.html" },
@@ -414,6 +435,15 @@ export function SellerSignupPage() {
         if (d.bank_name) setBankName(d.bank_name);
         if (d.bank_account_no) setBankAccountNo(d.bank_account_no);
         if (d.tax_id) setTaxId(d.tax_id);
+        if (d.food_safety) {
+          setFoodSafetyKind(d.food_safety.document_kind === "exemption" ? "exemption" : "certificate");
+          setFoodSafetyFile(d.food_safety.file_data && d.food_safety.file_name ? { fileName: d.food_safety.file_name, fileData: d.food_safety.file_data } : null);
+          setCertificateNumber(d.food_safety.certificate_number || "");
+          setCertificateIssuer(d.food_safety.issued_by || "");
+          setCertificateIssuedAt(d.food_safety.issued_at || "");
+          setCertificateExpiresAt(d.food_safety.expires_at || "");
+          setExemptionBasis(d.food_safety.exemption_basis || "");
+        }
       } catch {}
     }
     return () => window.clearTimeout(timer);
@@ -433,6 +463,18 @@ export function SellerSignupPage() {
       setSignupError("");
     } catch (err) {
       setSignupError(err instanceof Error ? err.message : "Không thể xử lý ảnh.");
+    }
+  };
+
+  const handleFoodSafetyUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      setFoodSafetyFile(await readFoodSafetyFile(file));
+      setSignupError("");
+    } catch (error) {
+      setSignupError(error instanceof Error ? error.message : "Không đọc được tệp ATTP.");
+      event.target.value = "";
     }
   };
 
@@ -459,6 +501,18 @@ export function SellerSignupPage() {
     }
     if (!idCardFront || !idCardBack) {
       setSignupError("Vui lòng tải lên đầy đủ ảnh chụp mặt trước và mặt sau CCCD.");
+      return;
+    }
+    if (!foodSafetyFile) {
+      setSignupError("Vui lòng tải lên giấy chứng nhận ATTP hoặc tài liệu chứng minh trường hợp được miễn.");
+      return;
+    }
+    if (foodSafetyKind === "certificate" && (certificateNumber.trim().length < 2 || certificateIssuer.trim().length < 2 || !certificateIssuedAt)) {
+      setSignupError("Vui lòng nhập số giấy chứng nhận, cơ quan cấp và ngày cấp.");
+      return;
+    }
+    if (foodSafetyKind === "exemption" && exemptionBasis.trim().length < 10) {
+      setSignupError("Vui lòng nêu căn cứ miễn giấy chứng nhận từ 10 ký tự trở lên.");
       return;
     }
     if (bankAccountName.trim().length < 2) {
@@ -489,6 +543,16 @@ export function SellerSignupPage() {
       bank_name: bankName.trim(),
       bank_account_no: bankAccountNo.replace(/\s+/g, "").trim(),
       tax_id: taxId.trim(),
+      food_safety: {
+        document_kind: foodSafetyKind,
+        file_name: foodSafetyFile.fileName,
+        file_data: foodSafetyFile.fileData,
+        certificate_number: certificateNumber.trim(),
+        issued_by: certificateIssuer.trim(),
+        issued_at: certificateIssuedAt,
+        expires_at: certificateExpiresAt,
+        exemption_basis: exemptionBasis.trim(),
+      },
       password, mode: isExistingCustomer ? "existing-customer" : "new-account",
     };
     window.sessionStorage.setItem("agrismart_seller_signup_draft", JSON.stringify(draft));
@@ -710,6 +774,32 @@ export function SellerSignupPage() {
                   </div>
                 </div>
               </div>
+              <div className="sm:col-span-2 rounded-2xl border border-green-200 bg-green-50/50 p-5 space-y-4">
+                <div>
+                  <h3 className="font-bold text-stone-900">Hồ sơ an toàn thực phẩm *</h3>
+                  <p className="mt-1 text-xs text-stone-600">Tải chứng nhận thật hoặc giấy tờ chứng minh thuộc diện miễn. Admin sẽ xác minh trước khi gian hàng được phép mở bán.</p>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor="food-safety-kind">Loại hồ sơ</Label>
+                    <select id="food-safety-kind" value={foodSafetyKind} onChange={event => setFoodSafetyKind(event.target.value as "certificate" | "exemption")} className="mt-1 h-11 w-full rounded-md border bg-white px-3">
+                      <option value="certificate">Giấy chứng nhận ATTP</option>
+                      <option value="exemption">Căn cứ thuộc diện miễn giấy</option>
+                    </select>
+                  </div>
+                  <div>
+                    <Label htmlFor="food-safety-file">Tệp chứng minh * (PDF, JPG, PNG, WebP · tối đa 5 MB)</Label>
+                    <Input id="food-safety-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" className="mt-1 h-11 bg-white py-2" onChange={event => void handleFoodSafetyUpload(event)} />
+                    {foodSafetyFile && <p className="mt-1 truncate text-xs text-green-800">Đã chọn: {foodSafetyFile.fileName}</p>}
+                  </div>
+                  {foodSafetyKind === "certificate" ? <>
+                    <div><Label htmlFor="food-safety-number">Số giấy chứng nhận *</Label><Input id="food-safety-number" required value={certificateNumber} onChange={event => setCertificateNumber(event.target.value)} maxLength={120} className="mt-1 h-11 bg-white" /></div>
+                    <div><Label htmlFor="food-safety-issuer">Cơ quan cấp *</Label><Input id="food-safety-issuer" required value={certificateIssuer} onChange={event => setCertificateIssuer(event.target.value)} maxLength={180} className="mt-1 h-11 bg-white" /></div>
+                    <div><Label htmlFor="food-safety-issued">Ngày cấp *</Label><Input id="food-safety-issued" type="date" required max={new Date().toISOString().slice(0, 10)} value={certificateIssuedAt} onChange={event => setCertificateIssuedAt(event.target.value)} className="mt-1 h-11 bg-white" /></div>
+                    <div><Label htmlFor="food-safety-expires">Ngày hết hạn (nếu có)</Label><Input id="food-safety-expires" type="date" min={certificateIssuedAt || undefined} value={certificateExpiresAt} onChange={event => setCertificateExpiresAt(event.target.value)} className="mt-1 h-11 bg-white" /></div>
+                  </> : <div className="sm:col-span-2"><Label htmlFor="food-safety-exemption">Căn cứ pháp lý được miễn *</Label><textarea id="food-safety-exemption" required minLength={10} maxLength={1000} value={exemptionBasis} onChange={event => setExemptionBasis(event.target.value)} rows={3} className="mt-1 w-full rounded-md border bg-white p-3 text-sm" placeholder="Nêu căn cứ áp dụng và loại giấy tờ chứng minh kèm theo" /></div>}
+                </div>
+              </div>
               <div className="rounded-xl border border-green-200 bg-green-50/40 p-4 space-y-4">
                 <div>
                   <h3 className="text-sm font-bold text-stone-900">Thông tin ngân hàng &amp; Mã số thuế</h3>
@@ -819,6 +909,7 @@ export function SellerAgreementPage() {
         citizen_id?: string; citizen_card_date?: string;
         id_card_front_url?: string; id_card_back_url?: string;
         bank_account_name: string; bank_name: string; bank_account_no: string; tax_id: string;
+        food_safety: SellerFoodSafetyRegistrationSubmission;
         mode?: string;
       };
       if (details.mode === "existing-customer") {
@@ -833,6 +924,7 @@ export function SellerAgreementPage() {
           bank_name: details.bank_name,
           bank_account_no: details.bank_account_no,
           tax_id: details.tax_id,
+          food_safety: details.food_safety,
         });
       } else {
         await registerSellerApi(details);
@@ -935,7 +1027,7 @@ export function SellerAgreementPage() {
                 className="mt-0.5 size-5"
               />
               <span className="text-xs sm:text-sm text-stone-700 leading-relaxed select-none">
-                Tôi xác nhận đã đọc kỹ, hiểu rõ và hoàn toàn đồng ý với toàn bộ nội dung của <strong>Hợp đồng Hợp tác Kinh doanh và Cung ứng Dịch vụ Sàn TMĐT AgriSmart</strong>. 
+                Tôi xác nhận đã đọc kỹ, hiểu rõ và hoàn toàn đồng ý với toàn bộ nội dung của <strong>Hợp đồng Hợp tác Kinh doanh và Cung ứng Dịch vụ Sàn TMĐT AgriSmart</strong>.
                 Tôi cam kết chịu trách nhiệm pháp lý về tính xác thực của thông tin định danh Căn cước công dân và chất lượng nông sản cung cấp trên gian hàng.
               </span>
             </label>

@@ -4,6 +4,7 @@ const { auth, allowRoles, BUYER_ROLES } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
+const { publicFoodSafetyEligibility } = require('../lib/productFoodSafety');
 
 router.use(auth(), allowRoles(...BUYER_ROLES));
 
@@ -12,7 +13,7 @@ router.get('/', asyncHandler(async (req, res) => {
     pool.query('SELECT product_id FROM buyer_saved_products WHERE buyer_id = ? ORDER BY saved_at DESC, product_id DESC', [req.user.id]),
     pool.query(
       `SELECT f.seller_id AS id, COALESCE(NULLIF(p.farm_name, ''), u.name) AS name
-       FROM buyer_followed_shops f JOIN users u ON u.id = f.seller_id
+       FROM buyer_followed_shops f JOIN users u ON u.id = f.seller_id AND u.is_active = 1 AND u.role = 'seller'
        LEFT JOIN seller_profiles p ON p.user_id = f.seller_id
        WHERE f.buyer_id = ? ORDER BY f.saved_at DESC, f.seller_id DESC`, [req.user.id],
     ),
@@ -23,9 +24,9 @@ router.get('/', asyncHandler(async (req, res) => {
 
 const resources = Object.freeze({
   products: { table: 'buyer_saved_products', column: 'product_id',
-    target: 'SELECT id FROM products WHERE id = ? AND is_active = 1' },
+    target: `SELECT id FROM products p WHERE id = ? AND p.is_active = 1 AND ${publicFoodSafetyEligibility('p')}` },
   shops: { table: 'buyer_followed_shops', column: 'seller_id',
-    target: "SELECT sp.user_id FROM seller_profiles sp JOIN users u ON u.id=sp.user_id AND u.role='seller' WHERE sp.user_id = ? AND sp.status = 'approved'" },
+    target: "SELECT sp.user_id FROM seller_profiles sp JOIN users u ON u.id=sp.user_id AND u.role='seller' AND u.is_active=1 WHERE sp.user_id = ? AND sp.status = 'approved'" },
 });
 
 function resource(kind) {

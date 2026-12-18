@@ -14,7 +14,7 @@ const available = nativeBuild && typeof projectId === 'string' && !!projectId;
 
 export function usePushNotifications(
   userId: number | undefined, token: string | undefined, request: Request,
-  onOpen: (orderId?: number) => void,
+  onOpen: (orderId?: number, conversationId?: number, messageId?: number) => void,
 ) {
   const [owner, setOwner] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -35,8 +35,16 @@ export function usePushNotifications(
     let active = true;
     let subscription: { remove: () => void } | undefined;
     const seen = new Set<string>();
+    const seenKey = `agrismart.push.seen.${userId}`;
     void import('expo-notifications').then(async notifications => {
       if (!active) return;
+      const saved = await AsyncStorage.getItem(seenKey).catch(() => null);
+      if (saved) {
+        try {
+          const identifiers: unknown = JSON.parse(saved);
+          if (Array.isArray(identifiers)) identifiers.filter((id): id is string => typeof id === 'string').slice(-100).forEach(id => seen.add(id));
+        } catch { /* Ignore malformed deduplication state. */ }
+      }
       notifications.setNotificationHandler({
         handleNotification: async () => {
           const enabled = (await AsyncStorage.getItem(ownerKey)) === String(userId);
@@ -46,11 +54,17 @@ export function usePushNotifications(
       const handle = (response: Parameters<Parameters<typeof notifications.addNotificationResponseReceivedListener>[0]>[0]) => {
         if (!active) return;
         const { request: received } = response.notification;
-        const { kind, orderId } = received.content.data ?? {};
+        const { kind, orderId, conversationId, messageId } = received.content.data ?? {};
         if (seen.has(received.identifier) || kind !== 'agri-update') return;
         seen.add(received.identifier);
+        if (seen.size > 100) seen.delete(seen.values().next().value!);
+        void AsyncStorage.setItem(seenKey, JSON.stringify(Array.from(seen))).catch(() => {});
         void notifications.clearLastNotificationResponseAsync().catch(() => {});
-        open.current(typeof orderId === 'number' && Number.isSafeInteger(orderId) && orderId > 0 ? orderId : undefined);
+        open.current(
+          typeof orderId === 'number' && Number.isSafeInteger(orderId) && orderId > 0 ? orderId : undefined,
+          typeof conversationId === 'number' && Number.isSafeInteger(conversationId) && conversationId > 0 ? conversationId : undefined,
+          typeof messageId === 'number' && Number.isSafeInteger(messageId) && messageId > 0 ? messageId : undefined,
+        );
       };
       subscription = notifications.addNotificationResponseReceivedListener(handle);
       const last = await notifications.getLastNotificationResponseAsync();

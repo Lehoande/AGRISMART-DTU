@@ -1,7 +1,8 @@
 CREATE TABLE IF NOT EXISTS product_photos (
   product_id BIGINT UNSIGNED NOT NULL,
   position TINYINT UNSIGNED NOT NULL,
-  jpeg MEDIUMBLOB NOT NULL,
+  jpeg MEDIUMBLOB NULL,
+  storage_key CHAR(36) NULL,
   PRIMARY KEY (product_id, position),
   FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
 );

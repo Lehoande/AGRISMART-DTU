@@ -25,7 +25,7 @@ export function getPublicReviews() {
 export function getMyReviewCount() {
   return apiRequest<{ total: number }>("/reviews/mine");
 }
-export type UserNotification = { id: number; type: string; title: string; message: string; order_id: number | null; is_read: boolean; created_at: string };
+export type UserNotification = { id: number; type: string; title: string; message: string; order_id: number | null; conversation_id?: number | null; message_id?: number | null; is_read: boolean; created_at: string };
 export function getNotifications() { return apiRequest<{ unread_count: number; items: UserNotification[] }>("/notifications"); }
 export function markNotificationRead(id: number) { return apiRequest<{ message: string }>(`/notifications/${id}/read`, { method: "PATCH" }); }
 export function markAllNotificationsRead() { return apiRequest<{ message: string }>("/notifications/read-all", { method: "PATCH" }); }
@@ -36,10 +36,14 @@ export type ApiProduct = {
   id: number;
   seller_id?: number | null;
   food_safety_status?: FoodSafetyStatus | null;
+  product_food_safety_status?: FoodSafetyStatus | null;
   variant_parent_id?: number | null;
   variant_label?: string | null;
   photo_count?: number;
+  pending_batch_count?: number;
+  expiring_batch_count?: number;
   has_available_variants?: boolean | number;
+  has_variants?: boolean | number;
   variants?: { id: number; name: string; price: number; unit: string; stock: number; variant_label: string }[];
   category_id: number | null;
   name: string;
@@ -61,6 +65,8 @@ export type ApiProduct = {
   storage_condition?: string | null;
   rating?: number;
   reviews?: number;
+  sold_count?: number;
+  created_at?: string;
   is_active?: boolean;
 };
 
@@ -74,17 +80,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     cache: "no-store",
   });
 
-  if (!response.ok) {
-    const message = await response.text().catch(() => "");
-    let readableMessage = message;
+  const text = await response.text().catch(() => "");
+  let payload: unknown;
+  if (text) {
     try {
-      const parsed = JSON.parse(message) as { message?: string };
-      if (parsed.message) readableMessage = parsed.message;
-    } catch { }
-    throw new Error(readableMessage || `API request failed (${response.status})`);
+      payload = JSON.parse(text);
+    } catch {
+      if (!response.ok) throw new Error(`Máy chủ trả lỗi (${response.status}). Vui lòng thử lại.`);
+      throw new Error("Máy chủ trả dữ liệu không hợp lệ. Vui lòng tải lại trang.");
+    }
   }
-
-  return response.json() as Promise<T>;
+  if (!response.ok) {
+    const message = payload && typeof payload === "object" && "message" in payload
+      ? String((payload as { message?: unknown }).message || "")
+      : "";
+    throw new Error(message || `Yêu cầu thất bại (${response.status}). Vui lòng thử lại.`);
+  }
+  return (payload ?? null) as T;
 }
 
 export function getApiHealth() {
@@ -107,22 +119,70 @@ export function deleteCategory(id: number) {
 
 export function getApiProducts(params: {
   sellerId?: number;
+  ids?: number[];
   search?: string;
   category?: string;
   minPrice?: number;
   maxPrice?: number;
   sort?: "price_asc" | "price_desc" | "name";
+  limit?: number;
+  offset?: number;
 } = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== "") query.set(key, String(value));
+    if (value === undefined || value === "" || (Array.isArray(value) && value.length === 0)) continue;
+    query.set(key, Array.isArray(value) ? value.join(",") : String(value));
   }
   const suffix = query.size ? `?${query.toString()}` : "";
   return request<ApiProduct[]>(`/products${suffix}`);
 }
 
+export type ApiProductPageFilters = {
+  search?: string;
+  category?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  certification?: string;
+  certifications?: string[];
+  regions?: string[];
+  sort?: "price_asc" | "price_desc" | "name" | "popular";
+  limit?: number;
+  offset?: number;
+};
+
+export async function getApiProductsPage(filters: ApiProductPageFilters = {}) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value === undefined || value === "" || (Array.isArray(value) && value.length === 0)) continue;
+    query.set(key, Array.isArray(value) ? value.join(",") : String(value));
+  }
+  const response = await fetch(`${API_BASE_URL}/products?${query.toString()}`, { cache: "no-store" });
+  const text = await response.text().catch(() => "");
+  let rows: ApiProduct[];
+  try {
+    rows = text ? JSON.parse(text) as ApiProduct[] : [];
+  } catch {
+    if (!response.ok) throw new Error(`Không tải được sản phẩm (${response.status}). Vui lòng thử lại.`);
+    throw new Error("Máy chủ trả danh sách sản phẩm không hợp lệ.");
+  }
+  if (!response.ok) {
+    throw new Error(`Không tải được sản phẩm (${response.status}). Vui lòng thử lại.`);
+  }
+  if (!Array.isArray(rows)) throw new Error("Máy chủ trả danh sách sản phẩm không hợp lệ.");
+  return { items: rows, hasMore: response.headers.get("x-has-more") === "true" };
+}
+
+export function getApiProductFilters() {
+  return request<{ regions: string[]; categoryCounts: Record<string, number> }>("/products/filters");
+}
+
 export function getPublicStore(id: number) {
-  return request<{ id: number; name: string; food_safety_verified: number | null }>(`/public/stores/${id}`);
+  return request<{ id: number; name: string; farm_address: string; description: string | null; logo_url: string | null;
+    cover_image_url: string | null; created_at: string; follower_count: number; food_safety_verified: number | null }>(`/public/stores/${id}`);
+}
+export type PublicStorePromotion = { code: string; discount_percent: number; ends_on: string | null };
+export function getPublicStorePromotions(id: number) {
+  return request<PublicStorePromotion[]>(`/public/stores/${id}/promotions`);
 }
 
 
@@ -172,6 +232,36 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   });
 }
 
+type DirectUploadSession = { direct_upload: boolean; upload_id?: string; upload_url?: string; mime_type?: string; size?: number };
+
+async function dataToBlob(data: string, mimeType: string): Promise<Blob> {
+  if (data.startsWith('data:')) return (await fetch(data)).blob();
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let offset = 0; offset < binary.length; offset += 1) bytes[offset] = binary.charCodeAt(offset);
+  return new Blob([bytes], { type: mimeType });
+}
+
+function uploadBlobToSignedUrl(session: DirectUploadSession, blob: Blob) {
+  if (!session.upload_url || !session.upload_id || !session.mime_type) throw new Error('Máy chủ không cấp được phiên tải tệp.');
+  return fetch(session.upload_url, {
+    method: 'PUT', headers: { 'Content-Type': session.mime_type }, body: blob, credentials: 'omit',
+  }).then(response => {
+    if (!response.ok) throw new Error('Không tải được tệp lên kho lưu trữ. Vui lòng thử lại.');
+    return { upload_id: session.upload_id!, mimeType: session.mime_type!, size: blob.size };
+  });
+}
+
+async function blobToBase64(blob: Blob) {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Không đọc được nội dung tệp.'));
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Tệp không hợp lệ.'));
+    reader.readAsDataURL(blob);
+  });
+  return dataUrl.slice(dataUrl.indexOf(',') + 1);
+}
+
 export async function loginApi(email: string, password: string, sellerPhone = false) {
   const result = await request<{ token?: string; user?: { id: number; name: string; email: string; role: string }; requires_two_factor?: boolean; challenge_token?: string }>(sellerPhone ? "/auth/seller-login" : "/auth/login", {
     method: "POST", body: JSON.stringify(sellerPhone ? { phone: email, password } : { email, password }),
@@ -182,8 +272,8 @@ export async function loginApi(email: string, password: string, sellerPhone = fa
 
 function saveLoginToken(token: string) {
   if (typeof window === "undefined") return;
-  const previousToken = window.localStorage.getItem(authStorageKey());
-  if (!isAdminPortal() && previousToken && previousToken !== token) useCart.getState().clearCart();
+  const previousToken = getAuthToken();
+  if (!isAdminPortal() && previousToken !== token) useCart.getState().clearCart();
   window.localStorage.setItem(authStorageKey(), token);
   window.localStorage.removeItem(avatarStorageKey());
   window.dispatchEvent(new Event("agrismart-avatar-updated"));
@@ -224,17 +314,36 @@ export function registerApi(payload: { name: string; email: string; password: st
   });
 }
 
-export function registerSellerApi(payload: { name: string; email: string; password: string; phone: string; farm_name: string; farm_address: string; citizen_id?: string | null; citizen_card_date?: string | null; id_card_front_url?: string | null; id_card_back_url?: string | null; bank_account_name: string; bank_name: string; bank_account_no: string; tax_id: string }) {
-  return request<{ id: number; message: string }>('/auth/register-seller', { method: 'POST', body: JSON.stringify(payload) });
+export type SellerFoodSafetyRegistrationSubmission = { document_kind: "certificate" | "exemption"; file_data?: string; file_name: string; upload_id?: string; mime_type?: string; size?: number; certificate_number?: string; issued_by?: string; issued_at?: string; expires_at?: string; exemption_basis?: string };
+
+async function prepareSellerFoodSafetyUpload(
+  foodSafety: SellerFoodSafetyRegistrationSubmission,
+  signPath: string,
+  authenticated: boolean,
+) {
+  if (!foodSafety.file_data) return foodSafety;
+  const blob = await dataToBlob(foodSafety.file_data, foodSafety.file_data.match(/^data:([^;,]+)/)?.[1] || 'application/octet-stream');
+  const mime_type = blob.type || foodSafety.file_data.match(/^data:([^;,]+)/)?.[1] || '';
+  const session = authenticated
+    ? await apiRequest<DirectUploadSession>(signPath, { method: 'POST', body: JSON.stringify({ mime_type, size: blob.size }) })
+    : await request<DirectUploadSession>(signPath, { method: 'POST', body: JSON.stringify({ mime_type, size: blob.size }) });
+  if (!session.direct_upload) return foodSafety;
+  const uploaded = await uploadBlobToSignedUrl(session, blob);
+  return { ...foodSafety, file_data: undefined, upload_id: uploaded.upload_id, mime_type: uploaded.mimeType, size: uploaded.size };
 }
 
-export async function onboardSellerApi(payload: { farm_name: string; farm_address: string; citizen_id?: string | null; citizen_card_date?: string | null; id_card_front_url?: string | null; id_card_back_url?: string | null; bank_account_name: string; bank_name: string; bank_account_no: string; tax_id: string }) {
+export async function registerSellerApi(payload: { name: string; email: string; password: string; phone: string; farm_name: string; farm_address: string; citizen_id?: string | null; citizen_card_date?: string | null; id_card_front_url?: string | null; id_card_back_url?: string | null; bank_account_name: string; bank_name: string; bank_account_no: string; tax_id: string; food_safety: SellerFoodSafetyRegistrationSubmission }) {
+  const food_safety = await prepareSellerFoodSafetyUpload(payload.food_safety, '/auth/register-seller/upload-url', false);
+  return request<{ id: number; message: string }>('/auth/register-seller', { method: 'POST', body: JSON.stringify({ ...payload, food_safety }) });
+}
+
+export async function onboardSellerApi(payload: { farm_name: string; farm_address: string; citizen_id?: string | null; citizen_card_date?: string | null; id_card_front_url?: string | null; id_card_back_url?: string | null; bank_account_name: string; bank_name: string; bank_account_no: string; tax_id: string; food_safety: SellerFoodSafetyRegistrationSubmission }) {
+  const food_safety = await prepareSellerFoodSafetyUpload(payload.food_safety, '/seller/onboard/food-safety-upload-url', true);
   const result = await apiRequest<{ token: string; user: { id: number; name: string; email: string; role: string } }>('/seller/onboard', {
-    method: 'POST', body: JSON.stringify(payload),
+    method: 'POST', body: JSON.stringify({ ...payload, food_safety }),
   });
   if (typeof window !== 'undefined') {
-    window.localStorage.setItem(authStorageKey(), result.token);
-    dispatchAuthUpdate();
+    saveLoginToken(result.token);
   }
   return result;
 }
@@ -307,7 +416,7 @@ export function addApiCartItem(productId: number, quantity: number) {
 }
 
 export type ProductReview = {
-  id: number; rating: number; comment: string | null; created_at: string; customer_name: string; has_image: boolean | number;
+  id: number; rating: number; comment: string | null; created_at: string; customer_name: string; has_image: boolean | number; verified_purchase?: boolean | number;
 };
 
 export function getProductReviews(productId: string) {
@@ -373,9 +482,33 @@ export function getOrderDetail(orderId: string | number) {
   return apiRequest<Record<string, any>>(`/orders/${encodeURIComponent(String(orderId))}`);
 }
 
-export function updateOrderStatus(orderId: string | number, status: string) {
-  return apiRequest<{ id: number; from: string; to: string }>(`/orders/${encodeURIComponent(String(orderId))}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
+export function updateOrderStatus(orderId: string | number, status: string, reason?: string) {
+  return apiRequest<{ id: number; from: string; to: string }>(`/orders/${encodeURIComponent(String(orderId))}/status`, { method: 'PATCH', body: JSON.stringify({ status, reason }) });
 }
+
+export function overrideAdminOrderStatus(orderId: string | number, status: string, reason: string) {
+  return apiRequest<{ id: number; from: string; to: string }>(`/admin/orders/${encodeURIComponent(String(orderId))}/status-override`, {
+    method: 'PATCH', body: JSON.stringify({ status, reason }),
+  });
+}
+
+export type BuyerStats = {
+  orders: number; completed_orders: number; shipping_orders: number; cancelled_orders: number;
+  total_spent: number; reviews: number; complaints: number;
+  monthly: Array<{ label: string; orders: number; spent: number }>;
+  top_categories: Array<{ category_name: string; units: number }>;
+};
+export function getBuyerStats() { return apiRequest<BuyerStats>('/stats/buyer/summary'); }
+
+export type AdminStatsSummary = {
+  revenue: number; shipping_collected: number; customers: number; sellers: number; pending_sellers: number; verified_sellers: number;
+  stores: number; products: number; inventory_units: number; orders: number; processing_orders: number; completed_orders: number;
+  cancelled_orders: number; complaints: number; open_complaints: number;
+  orders_by_status: Array<{ status: string; count: number }>;
+  revenue_by_month: Array<{ label: string; orders: number; revenue: number }>;
+  topProducts: Array<{ product_name: string; sold: number }>;
+  seller_revenue: Array<{ seller_id: number; seller_name: string; revenue: number }>;
+};
 
 export function cancelOrder(orderId: string | number, reason: string) {
   return apiRequest<{ id: number; to: string; payment_status: string }>(`/orders/${encodeURIComponent(String(orderId))}/cancel`, { method: 'PATCH', body: JSON.stringify({ reason }) });
@@ -446,15 +579,121 @@ export function getMyProducts() {
   return apiRequest<ApiProduct[]>('/seller/products');
 }
 
-export function createProduct(payload: Record<string, unknown> & { photos?: { mimeType: "image/jpeg"; data: string }[] }) {
-  return apiRequest<{ id: number }>('/products', { method: 'POST', body: JSON.stringify(payload) });
+export async function createProduct(payload: Record<string, unknown> & { photos?: { mimeType: "image/jpeg"; data: string }[] }) {
+  let photos: Array<{ mimeType: string; data?: string; upload_id?: string; size?: number }> = payload.photos || [];
+  if (photos.length) {
+    photos = await Promise.all(photos.map(async photo => {
+      if (!photo.data) return photo;
+      const blob = await dataToBlob(photo.data, photo.mimeType);
+      const session = await apiRequest<DirectUploadSession>('/seller/product-photos/upload-url', {
+        method: 'POST', body: JSON.stringify({ mime_type: photo.mimeType, size: blob.size }),
+      });
+      if (!session.direct_upload) return photo;
+      const uploaded = await uploadBlobToSignedUrl(session, blob);
+      return { upload_id: uploaded.upload_id, mimeType: uploaded.mimeType, size: uploaded.size };
+    }));
+  }
+  return apiRequest<{ id: number }>('/products', { method: 'POST', body: JSON.stringify({ ...payload, photos: photos.length ? photos : undefined }) });
 }
 
-export function uploadSellerProductVideo(productId: number, video_data: string) {
-  return apiRequest<{ video_url: string; mime_type: string; size: number }>(`/seller/products/${productId}/video`, {
-    method: 'PUT',
-    body: JSON.stringify({ video_data }),
+export async function uploadSellerProductVideo(productId: number, video_data: string) {
+  const match = video_data.match(/^data:(video\/(?:mp4|webm|quicktime));base64,/i);
+  if (!match) throw new Error("Định dạng video không hợp lệ.");
+  const mime_type = match[1].toLowerCase();
+  const videoBlob = await fetch(video_data).then(response => response.blob());
+  const signed = await apiRequest<{
+    direct_upload: boolean; upload_url?: string; upload_id?: string; mime_type?: string;
+  }>(`/seller/products/${productId}/video/upload-url`, {
+    method: "POST", body: JSON.stringify({ mime_type, size: videoBlob.size }),
   });
+  if (!signed.direct_upload) {
+    return apiRequest<{ video_url: string; mime_type: string; size: number }>(`/seller/products/${productId}/video`, {
+      method: "PUT", body: JSON.stringify({ video_data }),
+    });
+  }
+  if (!signed.upload_url || !signed.upload_id || !signed.mime_type) throw new Error("Máy chủ không cấp được phiên tải video.");
+  const uploadResponse = await fetch(signed.upload_url, {
+    method: "PUT", headers: { "Content-Type": signed.mime_type }, body: videoBlob,
+  });
+  if (!uploadResponse.ok) throw new Error("Không tải được video lên kho lưu trữ. Vui lòng thử lại.");
+  return apiRequest<{ video_url: string; mime_type: string; size: number }>(`/seller/products/${productId}/video/confirm`, {
+    method: "POST", body: JSON.stringify({ upload_id: signed.upload_id, mime_type: signed.mime_type }),
+  });
+}
+
+export type ProductFoodSafetyCertificate = {
+  id: number; product_id: number; seller_id: number; file_name: string; mime_type: string; file_size: number;
+  status: FoodSafetyStatus; review_note: string | null; reviewed_at: string | null; created_at: string; updated_at: string;
+};
+
+export async function uploadSellerProductFoodSafetyCertificate(productId: number, file_data: string, file_name: string) {
+  const blob = await dataToBlob(file_data, file_data.match(/^data:([^;,]+)/)?.[1] || 'application/octet-stream');
+  const mime_type = blob.type || file_data.match(/^data:([^;,]+)/)?.[1] || '';
+  const session = await apiRequest<DirectUploadSession>(`/seller/products/${productId}/food-safety-certificate/upload-url`, {
+    method: 'POST', body: JSON.stringify({ mime_type, size: blob.size }),
+  });
+  let payload: Record<string, unknown>;
+  if (session.direct_upload) {
+    const uploaded = await uploadBlobToSignedUrl(session, blob);
+    payload = { upload_id: uploaded.upload_id, mime_type: uploaded.mimeType, size: uploaded.size, file_name };
+  } else {
+    payload = { file_data, file_name };
+  }
+  return apiRequest<ProductFoodSafetyCertificate>(`/seller/products/${productId}/food-safety-certificate`, {
+    method: 'PUT', body: JSON.stringify(payload),
+  });
+}
+
+export type SellerProductBatch = {
+  id: number; batch_code: string; product_id: number; product_name: string; unit: string; image_url: string | null;
+  harvest_date: string; expiry_date: string | null; quality_standard: string | null; region: string | null;
+  storage_condition: string | null; notes: string | null; quantity: number; remaining_quantity: number;
+  status: "pending" | "approved" | "rejected" | "recalled" | "expired"; review_note: string | null;
+  reviewed_at: string | null; created_at: string; is_legacy: boolean;
+};
+
+export function getSellerBatches() { return apiRequest<SellerProductBatch[]>("/seller/batches"); }
+export function createSellerBatch(draft: {
+  product_id: number; quantity: number; harvest_date: string; expiry_date?: string | null;
+  quality_standard?: string; region?: string; storage_condition?: string; notes?: string;
+}) {
+  return apiRequest<{ id: number; batch_code: string; product_id: number; status: "pending"; quantity: number }>(
+    "/seller/batches", { method: "POST", body: JSON.stringify(draft) },
+  );
+}
+export function getSellerBatchTraceLabel(id: number) {
+  return apiRequest<{ name: string; code: string; image: string }>(`/seller/batches/${id}/trace-label`);
+}
+
+export type AdminProductBatch = SellerProductBatch & {
+  product_stock: number; farm_name: string | null; seller_name: string | null; seller_public_id: string | null;
+  product_food_safety_status: FoodSafetyStatus | null;
+};
+export function getAdminProductBatches(status: "pending" | "approved" | "rejected" | "recalled" | "expired" | "all" = "pending") {
+  return apiRequest<AdminProductBatch[]>(`/admin/product-batches?status=${status}`);
+}
+export function decideAdminProductBatch(id: number, status: "approved" | "rejected" | "recalled", note?: string) {
+  return apiRequest<{ id: number; status: AdminProductBatch["status"]; review_note: string | null }>(
+    `/admin/product-batches/${id}/status`, { method: "PATCH", body: JSON.stringify({ status, note }) },
+  );
+}
+
+export type AdminProductFoodSafetyCertificate = ProductFoodSafetyCertificate & {
+  product_name: string; farm_name: string | null; representative_name: string; email: string; public_id: string;
+};
+
+export function getAdminProductFoodSafetyCertificates(status: "pending" | "verified" | "rejected" | "all" = "pending") {
+  return apiRequest<AdminProductFoodSafetyCertificate[]>(`/admin/product-food-safety-certificates?status=${status}`);
+}
+
+export function decideAdminProductFoodSafetyCertificate(id: number, status: "verified" | "rejected", note?: string) {
+  return apiRequest<{ id: number; product_id: number; status: FoodSafetyStatus; review_note: string | null }>(
+    `/admin/product-food-safety-certificates/${id}/status`, { method: "PATCH", body: JSON.stringify({ status, note }) },
+  );
+}
+
+export function fetchAdminProductFoodSafetyCertificateBlob(id: number) {
+  return fetchAuthorizedBlob(`/admin/product-food-safety-certificates/${id}/file`);
 }
 
 export function archiveProduct(productId: number) {
@@ -462,7 +701,12 @@ export function archiveProduct(productId: number) {
 }
 
 export function getSellerSummary() {
-  return apiRequest<{ products: number; inventory_units: number; orders: number; revenue: number; units_sold?: number; total_visits?: number; seller: { farm_name: string; farm_address: string; status: string; review_note: string | null; citizen_id?: string | null; citizen_card_date?: string | null; id_card_front_url?: string | null; id_card_back_url?: string | null } | null }>('/seller/summary');
+  return apiRequest<{ products: number; inventory_units: number; orders: number; revenue: number; units_sold?: number; total_visits?: number; total_views?: number; completed_paid_orders?: number; pending_orders?: number; processing_orders?: number; review_count?: number; average_rating?: number; complaint_count?: number; seller: { farm_name: string; farm_address: string; description?: string | null; logo_url?: string | null; cover_image_url?: string | null; created_at?: string; status: string; review_note: string | null; citizen_id?: string | null; citizen_card_date?: string | null; id_card_front_url?: string | null; id_card_back_url?: string | null } | null }>('/seller/summary');
+}
+
+export function updateSellerStorefront(payload: { description: string; logo_url: string; cover_image_url: string }) {
+  return apiRequest<{ message: string; storefront: { description: string | null; logo_url: string | null; cover_image_url: string | null } }>(
+    '/seller/profile/storefront', { method: 'PATCH', body: JSON.stringify(payload) });
 }
 
 export function updateSellerProfileApi(payload: {
@@ -496,7 +740,7 @@ export function getSellerReviews() {
 }
 
 export function getAdminSummary() {
-  return apiRequest<{ revenue: number; orders: number; products: number; inventory_units: number; customers: number; topProducts: Array<{ product_name: string; sold: number }> }>('/admin/stats');
+  return apiRequest<AdminStatsSummary>('/admin/stats');
 }
 export type AdminUser = { id: number; public_id: string; name: string; email: string; phone: string | null; role: string; created_at: string };
 export type AdminProduct = { id: number; name: string; price: number; stock: number; unit: string; is_active: boolean; category_name: string | null; seller_name: string | null; created_at: string };
@@ -514,7 +758,7 @@ export type AdminSellerApplication = {
   user_id: number;
   farm_name: string;
   farm_address: string;
-  status: "pending" | "approved" | "rejected";
+  status: "pending" | "approved" | "rejected" | "needs_update" | "suspended";
   created_at: string;
   reviewed_at: string | null;
   review_note: string | null;
@@ -531,12 +775,12 @@ export type AdminSellerApplication = {
   id_card_back_url?: string | null;
 };
 
-export function getAdminSellerApplications(status: "pending" | "approved" | "rejected" | "all" = "pending") {
+export function getAdminSellerApplications(status: "pending" | "approved" | "rejected" | "needs_update" | "suspended" | "all" = "pending") {
   return apiRequest<AdminSellerApplication[]>(`/admin/sellers?status=${status}`);
 }
 
-export function decideSellerApplication(userId: number, status: "approved" | "rejected", note?: string) {
-  return apiRequest<{ user_id: number; status: "approved" | "rejected"; reviewed_at: string; review_note: string | null }>(
+export function decideSellerApplication(userId: number, status: "approved" | "rejected" | "needs_update" | "suspended", note?: string) {
+  return apiRequest<{ user_id: number; status: "approved" | "rejected" | "needs_update" | "suspended"; reviewed_at: string; review_note: string | null }>(
     `/admin/sellers/${userId}/status`, { method: "PATCH", body: JSON.stringify({ status, note }) },
   );
 }
@@ -545,8 +789,44 @@ export function getComplaints(view?: "buyer") {
   return apiRequest<Array<Record<string, any>>>(`/complaints${view ? `?view=${view}` : ""}`);
 }
 
-export function createComplaint(payload: { order_id: number; product_id?: number | null; issue_type: string; description: string; evidence_url?: string }) {
-  return apiRequest<{ id: number; status: string }>('/complaints', { method: 'POST', body: JSON.stringify(payload) });
+type ComplaintUpload = { name: string; mimeType: string; file: Blob; size: number };
+
+async function prepareComplaintUploads(attachments: ComplaintUpload[], path: string, context: Record<string, unknown>) {
+  return Promise.all(attachments.map(async file => {
+    const session = await apiRequest<DirectUploadSession>(path, {
+      method: 'POST', body: JSON.stringify({ ...context, mime_type: file.mimeType, size: file.size }),
+    });
+    if (!session.direct_upload) return { name: file.name, mimeType: file.mimeType, data: await blobToBase64(file.file) };
+    const uploaded = await uploadBlobToSignedUrl(session, file.file);
+    return { name: file.name, mimeType: uploaded.mimeType, upload_id: uploaded.upload_id, size: uploaded.size };
+  }));
+}
+
+export async function createComplaint(payload: { order_id: number; product_id?: number | null; issue_type: string; description: string; evidence_url?: string; attachments?: ComplaintUpload[] }) {
+  const attachments = payload.attachments?.length
+    ? await prepareComplaintUploads(payload.attachments, '/complaints/upload-url', { order_id: payload.order_id, product_id: payload.product_id ?? null })
+    : undefined;
+  return apiRequest<{ id: number; status: string }>('/complaints', { method: 'POST', body: JSON.stringify({ ...payload, attachments }) });
+}
+export function sendComplaintMessage(id: number, body: string, internal_only = false) {
+  return apiRequest<{ id: number; complaint_id: number; body: string }>(`/complaints/${id}/messages`, { method: 'POST', body: JSON.stringify({ body, internal_only }) });
+}
+export function updateComplaintAssignment(id: number, assigned_to: number | null) {
+  return apiRequest(`/complaints/${id}/assign`, { method: 'PATCH', body: JSON.stringify({ assigned_to }) });
+}
+export function updateComplaintPriority(id: number, priority: string) {
+  return apiRequest(`/complaints/${id}/priority`, { method: 'PATCH', body: JSON.stringify({ priority }) });
+}
+export async function addComplaintEvidence(id: number, attachments: ComplaintUpload[]) {
+  const uploaded = await prepareComplaintUploads(attachments, `/complaints/${id}/evidence/upload-url`, {});
+  return apiRequest(`/complaints/${id}/evidence`, { method: 'POST', body: JSON.stringify({ attachments: uploaded }) });
+}
+export async function getComplaintAttachment(id: number, attachmentId: number, signal?: AbortSignal) {
+  const response = await fetch(`${API_BASE_URL}/complaints/${id}/attachments/${attachmentId}`, {
+    headers: { Authorization: `Bearer ${getAuthToken() || ""}` }, signal,
+  });
+  if (!response.ok) throw new Error("Không tải được bằng chứng khiếu nại.");
+  return response.blob();
 }
 
 
@@ -717,7 +997,7 @@ export type SellerWebOrder = {
   shipping_ward?: string; shipping_district?: string; shipping_province?: string;
   ghn_can_create?: boolean; ghn_pickup_label?: string; ghn_fee?: number | null;
   carrier_status?: string; estimated_delivery_at?: string; ghn_connected?: boolean; ghn_client_code?: string;
-  items: { product_id: number; product_name: string; quantity: number; unit_price: number }[];
+  items: { product_id: number; product_name: string; quantity: number; unit_price: number; batches?: Array<{ batch_code: string; quantity: number }> }[];
 };
 
 export function getSellerWebOrders() {
@@ -753,6 +1033,10 @@ export function createSellerVariant(id: number, draft: { label: string; unit: st
 
 export function changeSellerVariant(id: number, draft: { unit: string; price: number; stock: number }) {
   return apiRequest(`/products/${id}`, { method: "PATCH", body: JSON.stringify(draft) });
+}
+
+export function updateSellerProduct(id: number, draft: { price?: number; stock?: number; low_stock_threshold?: number }) {
+  return apiRequest<{ message: string }>(`/products/${id}`, { method: "PATCH", body: JSON.stringify(draft) });
 }
 
 export function getSellerTraceLabel(id: number) {
@@ -836,10 +1120,12 @@ export function confirmWebPhoneOtp(challenge: string, code: string) {
 
 
 export type AdminQueue = {
-  seller_apps: number; food_safety_certs?: number; pending_orders: number; bank_claims: number; complaints: number; low_stock: number;
+  seller_apps: number; food_safety_certs?: number; product_food_safety_certs?: number; product_batches_pending?: number; pending_orders: number; bank_claims: number; complaints: number; low_stock: number;
   sepay_pending?: number; prepared_payouts?: number;
 };
 export function getAdminOperationsQueue() { return apiRequest<AdminQueue>("/admin/operations-queue"); }
+export type AdminAuditEvent = { id: number; action: string; target_type: string; target_id: string | null; summary: string; created_at: string; actor_id: number | null; actor_public_id: string | null; actor_name: string | null; actor_email: string | null };
+export function getAdminAuditLog(limit = 20) { return apiRequest<AdminAuditEvent[]>(`/admin/audit-log?limit=${encodeURIComponent(limit)}`); }
 
 export type SellerFoodSafetyCert = {
   id: number;
@@ -847,6 +1133,12 @@ export type SellerFoodSafetyCert = {
   file_name: string;
   mime_type: string;
   file_size: number;
+  document_kind?: "certificate" | "exemption";
+  certificate_number?: string | null;
+  issued_by?: string | null;
+  issued_at?: string | null;
+  expires_at?: string | null;
+  exemption_basis?: string | null;
   status: FoodSafetyStatus;
   review_note: string | null;
   reviewed_at: string | null;
@@ -884,10 +1176,29 @@ export function getSellerFoodSafetyCert() {
   return apiRequest<SellerFoodSafetyCert | null>("/seller/food-safety-certificate");
 }
 
-export function uploadSellerFoodSafetyCert(file_data: string, file_name: string) {
-  return apiRequest<SellerFoodSafetyCert>("/seller/food-safety-certificate", {
-    method: "PUT",
-    body: JSON.stringify({ file_data, file_name }),
+export type SellerFoodSafetySubmission = {
+  document_kind: "certificate" | "exemption";
+  certificate_number?: string;
+  issued_by?: string;
+  issued_at?: string;
+  expires_at?: string;
+  exemption_basis?: string;
+};
+export async function uploadSellerFoodSafetyCert(file_data: string, file_name: string, details: SellerFoodSafetySubmission) {
+  const blob = await dataToBlob(file_data, file_data.match(/^data:([^;,]+)/)?.[1] || 'application/octet-stream');
+  const mime_type = blob.type || file_data.match(/^data:([^;,]+)/)?.[1] || '';
+  const session = await apiRequest<DirectUploadSession>('/seller/food-safety-certificate/upload-url', {
+    method: 'POST', body: JSON.stringify({ mime_type, size: blob.size }),
+  });
+  let payload: Record<string, unknown>;
+  if (session.direct_upload) {
+    const uploaded = await uploadBlobToSignedUrl(session, blob);
+    payload = { upload_id: uploaded.upload_id, mime_type: uploaded.mimeType, size: uploaded.size, file_name };
+  } else {
+    payload = { file_data, file_name };
+  }
+  return apiRequest<SellerFoodSafetyCert>('/seller/food-safety-certificate', {
+    method: 'PUT', body: JSON.stringify({ ...payload, ...details }),
   });
 }
 
@@ -918,6 +1229,11 @@ export function getProductModeration(id: number) {
 export type AdminDispute = WebReturnDetails & {
   id: number; order_id: number; customer_name: string; issue_type: string; description: string; status: string;
   created_at: string; product_name?: string; staff_note?: string; evidence_url?: string;
+  priority?: "low" | "normal" | "high" | "urgent"; assigned_to?: number | null; assignee_name?: string | null;
+  due_at?: string | null; conversation_id?: number | null;
+  timeline?: Array<{ id: number; event_type: string; status_from?: string | null; status_to?: string | null; note?: string | null; created_at: string }>;
+  messages?: Array<{ id: number; sender_name: string; body: string; internal_only?: boolean | number; created_at: string }>;
+  attachments?: Array<{ id: number; file_name: string; mime_type: string; file_size: number; internal_only?: boolean | number }>;
   seller_responses?: { seller_name: string; response: string }[];
 };
 export function getAdminDisputes() { return apiRequest<AdminDispute[]>("/complaints"); }
@@ -925,24 +1241,103 @@ export function decideAdminDispute(id: number, status: string, staff_note: strin
   return apiRequest(`/complaints/${id}/status`, { method: "PATCH", body: JSON.stringify({ status, staff_note }) });
 }
 
-export type ChatConversation = { id: number; partner_name: string; last_message?: string | null };
-export type ChatMessage = { id: number; body: string; created_at: string; outgoing: boolean | number; has_image: boolean | number };
+export type ChatConversation = {
+  id: number; partner_id: number; partner_name: string; partner_public_id: string; partner_role: "customer" | "seller";
+  partner_shop_name?: string | null; last_message?: string | null; unread_count?: number; pinned?: boolean | number;
+  blocked_by_me?: boolean | number; blocked_by_partner?: boolean | number; context_product_id?: number | null;
+  context_product_name?: string | null; context_product_slug?: string | null; context_order_id?: number | null;
+  context_shop_id?: number | null; context_shop_name?: string | null;
+  muted_until?: string | null; partner_online?: boolean | number; partner_is_typing?: boolean | number;
+};
+export type ChatMessage = {
+  id: number; body: string; created_at: string; outgoing: boolean | number; is_read?: boolean | number;
+  has_image: boolean | number; has_attachment?: boolean | number; attachment_name?: string | null;
+  attachment_mime?: string | null; attachment_size?: number | null;
+};
+export type AdminChatReport = {
+  id: number; conversation_id: number; reporter_id: number; reporter_public_id: string; reporter_name: string;
+  reported_user_id: number; reported_public_id: string; reported_name: string; message_id: number | null;
+  reason: string; details: string | null; status: string; staff_note: string | null; created_at: string;
+  reviewed_at: string | null; reviewer_name: string | null;
+  priority?: "low" | "normal" | "high" | "urgent"; assigned_to?: number | null; assignee_name?: string | null;
+  events?: Array<{ id: number; actor_name?: string | null; old_status?: string | null; new_status: string; staff_note?: string | null; created_at: string }>;
+};
+export function getAdminChatReports() { return apiRequest<AdminChatReport[]>("/admin/chat-reports"); }
+export function decideAdminChatReport(id: number, status: "reviewing" | "resolved" | "dismissed", staff_note: string, priority?: string, assigned_to?: number | null) {
+  return apiRequest(`/admin/chat-reports/${id}`, { method: "PATCH", body: JSON.stringify({ status, staff_note, ...(priority && { priority }), ...(assigned_to !== undefined && { assigned_to }) }) });
+}
+export function updateAdminChatReport(id: number, payload: { status?: "reviewing" | "resolved" | "dismissed"; staff_note?: string; priority?: string; assigned_to?: number | null }) {
+  return apiRequest(`/admin/chat-reports/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+}
 export function getChatConversations(signal: AbortSignal) {
   return apiRequest<ChatConversation[]>("/chat", { signal });
 }
 export function openProductChat(productId: number, signal: AbortSignal) {
   return apiRequest<ChatConversation>("/chat/by-product", { method: "POST", body: JSON.stringify({ product_id: productId }), signal });
 }
-export function getChatMessages(id: number, signal: AbortSignal, before?: number) {
-  return apiRequest<{ messages: ChatMessage[]; has_older: boolean }>(`/chat/${id}${before ? `?before=${before}` : ""}`, { signal });
+export function openSellerChat(sellerId: number, signal: AbortSignal) {
+  return apiRequest<ChatConversation>("/chat/by-seller", { method: "POST", body: JSON.stringify({ seller_id: sellerId }), signal });
 }
-export function sendChatMessage(id: number, body: string, image?: string) {
-  return apiRequest<ChatMessage>(`/chat/${id}`, { method: "POST", body: JSON.stringify({ body, ...(image && { image: { mimeType: "image/jpeg", data: image } }) }) });
+export function openOrderChat(orderId: number, signal: AbortSignal, sellerId?: number) {
+  return apiRequest<ChatConversation>("/chat/by-order", { method: "POST", body: JSON.stringify({ order_id: orderId, ...(sellerId ? { seller_id: sellerId } : {}) }), signal });
 }
-export async function getChatImage(conversationId: number, messageId: number, signal: AbortSignal) {
-  const response = await fetch(`${API_BASE_URL}/chat/${conversationId}/messages/${messageId}/image`, {
+export function getChatMessages(id: number, signal: AbortSignal, before?: number, search?: string, around?: number) {
+  const query = new URLSearchParams();
+  if (before) query.set("before", String(before));
+  if (search?.trim()) query.set("search", search.trim());
+  if (around) query.set("around", String(around));
+  return apiRequest<{ conversation: ChatConversation; messages: ChatMessage[]; has_older: boolean }>(`/chat/${id}${query.size ? `?${query}` : ""}`, { signal });
+}
+export type ChatAttachmentPayload = { name: string; mimeType: string; size: number; upload_id: string } | { name: string; mimeType: string; data: string };
+
+export async function uploadChatAttachment(id: number, file: File, selectedMimeType = file.type): Promise<ChatAttachmentPayload> {
+  const mimeType = selectedMimeType.toLowerCase().split(';')[0].trim();
+  const signed = await apiRequest<{ direct_upload: boolean; upload_url?: string; upload_id?: string; mime_type?: string }>(
+    `/chat/${id}/attachment/upload-url`,
+    { method: 'POST', body: JSON.stringify({ mime_type: mimeType, size: file.size }) },
+  );
+  if (!signed.direct_upload) {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Không đọc được tệp.'));
+      reader.readAsDataURL(file);
+    });
+    return { name: file.name, mimeType, data: dataUrl.split(',')[1] || '' };
+  }
+  if (!signed.upload_url || !signed.upload_id || !signed.mime_type) throw new Error('Máy chủ không cấp được phiên tải tệp.');
+  const response = await fetch(signed.upload_url, { method: 'PUT', headers: { 'Content-Type': signed.mime_type }, body: file });
+  if (!response.ok) throw new Error('Không tải được tệp lên kho lưu trữ. Vui lòng thử lại.');
+  return { name: file.name, mimeType: signed.mime_type, size: file.size, upload_id: signed.upload_id };
+}
+
+export function sendChatMessage(id: number, body: string, attachment: ChatAttachmentPayload | undefined, clientMessageId: string) {
+  return apiRequest<ChatMessage>(`/chat/${id}`, { method: "POST", body: JSON.stringify({ body, client_message_id: clientMessageId, ...(attachment && { attachment }) }) });
+}
+export function setChatPinned(id: number, pinned: boolean) {
+  return apiRequest<{ pinned: boolean }>(`/chat/${id}/pin`, { method: "PATCH", body: JSON.stringify({ pinned }) });
+}
+export function setChatMuted(id: number, muted_until: string | null) {
+  return apiRequest<{ muted_until: string | null }>(`/chat/${id}/notifications`, { method: "PATCH", body: JSON.stringify({ muted_until }) });
+}
+export function touchChatPresence(id: number, typing?: boolean) {
+  return apiRequest<{ online: boolean; partner_online: boolean }>(`/chat/${id}/presence`, { method: "POST", body: JSON.stringify(typing === undefined ? {} : { typing }) });
+}
+export type ChatSearchResult = { message_id: number; conversation_id: number; sender_id: number; sender_name: string; body: string; attachment_name: string | null; created_at: string; context_product_id: number | null; product_name: string | null; context_order_id: number | null };
+export function searchChatMessages(filters: { q: string; sender_id?: string; product_id?: string; order_id?: string; from?: string; to?: string }) {
+  const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => Boolean(value)) as Array<[string, string]>);
+  return apiRequest<ChatSearchResult[]>(`/chat/search?${query}`);
+}
+export function setChatBlocked(id: number, blocked: boolean) {
+  return apiRequest<{ blocked: boolean }>(`/chat/${id}/block`, { method: blocked ? "POST" : "DELETE" });
+}
+export function reportChatUser(id: number, payload: { reason: string; details?: string; message_id?: number }) {
+  return apiRequest<{ id: number; status: string }>(`/chat/${id}/report`, { method: "POST", body: JSON.stringify(payload) });
+}
+export async function getChatAttachment(conversationId: number, messageId: number, signal: AbortSignal) {
+  const response = await fetch(`${API_BASE_URL}/chat/${conversationId}/messages/${messageId}/attachment`, {
     headers: { Authorization: `Bearer ${getAuthToken() || ""}` }, signal,
   });
-  if (!response.ok) throw new Error("Không tải được ảnh.");
+  if (!response.ok) throw new Error("Không tải được tệp đính kèm.");
   return response.blob();
 }

@@ -3,15 +3,19 @@
 import { useEffect, useState } from "react";
 import { ReturnStatus, returnIssue } from "@/components/agri/return-status";
 import { Button } from "@/components/ui/button";
-import { decideAdminDispute, getAdminDisputes, type AdminDispute } from "@/lib/api-client";
+import { decideAdminDispute, getAdminDisputes, sendComplaintMessage, updateComplaintAssignment, updateComplaintPriority, type AdminDispute } from "@/lib/api-client";
 import { COMPLAINT_STATUS_LABELS, statusLabel } from "@/lib/status-labels";
 
-const activeStates = ["submitted", "investigating", "undetermined"];
+const activeStates = ["submitted", "investigating", "needs_info", "undetermined"];
 
 export function AdminDisputes() {
   const [rows, setRows] = useState<AdminDispute[]>([]);
   const [status, setStatus] = useState("open");
   const [query, setQuery] = useState("");
+  const [priorityFilter, setPriorityFilter] = useState("all");
+  const [assignments, setAssignments] = useState<Record<number, string>>({});
+  const [internalNotes, setInternalNotes] = useState<Record<number, string>>({});
+  const [internalBusy, setInternalBusy] = useState<number | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [decision, setDecision] = useState("");
   const [note, setNote] = useState("");
@@ -32,6 +36,7 @@ export function AdminDisputes() {
   }, []);
   const term = query.trim().replace(/^#/, "").toLocaleLowerCase("vi-VN");
   const filtered = rows.filter(row => (status === "all" || (status === "open" ? activeStates.includes(row.status) : row.status === status))
+    && (priorityFilter === "all" || (row.priority || "normal") === priorityFilter)
     && [String(row.id), String(row.order_id), row.customer_name, row.product_name].some(value => value?.toLocaleLowerCase("vi-VN").includes(term)));
 
   return <section className="space-y-4">
@@ -46,6 +51,7 @@ export function AdminDisputes() {
           {Object.entries(COMPLAINT_STATUS_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
       </label>
+      <label className="text-sm">Ưu tiên<select value={priorityFilter} onChange={event => setPriorityFilter(event.target.value)} className="mt-1 block rounded-lg border bg-white px-3 py-2"><option value="all">Tất cả</option><option value="urgent">Khẩn cấp</option><option value="high">Cao</option><option value="normal">Bình thường</option><option value="low">Thấp</option></select></label>
       <Button type="button" variant="outline" disabled={loading} onClick={() => void load()}>Tải lại</Button>
     </div>
     {!!error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
@@ -60,6 +66,15 @@ export function AdminDisputes() {
         </div>
         <p className="text-sm">{row.issue_type} · {row.product_name || "Toàn đơn"} · {row.customer_name}</p>
         <p className="text-sm">{row.description}</p>
+        <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-stone-600"><span>Ưu tiên: <b>{({ urgent: "Khẩn cấp", high: "Cao", normal: "Bình thường", low: "Thấp" } as Record<string, string>)[row.priority || "normal"]}</b></span><span>Phụ trách: {row.assignee_name || (row.assigned_to ? `#${row.assigned_to}` : "Chưa phân công")}</span><span className={row.due_at && new Date(row.due_at).getTime() < Date.now() ? "font-semibold text-red-700" : ""}>Hạn: {row.due_at ? new Date(row.due_at).toLocaleString("vi-VN") : "Chưa đặt"}</span></div>
+        <div className="flex flex-wrap items-end gap-2 rounded-lg bg-stone-50 p-3">
+          <label className="text-xs">Mức ưu tiên<select aria-label={`Mức ưu tiên khiếu nại ${row.id}`} className="mt-1 block rounded-md border bg-white px-2 py-2" value={row.priority || "normal"} onChange={event => void load(() => updateComplaintPriority(row.id, event.target.value))}><option value="urgent">Khẩn cấp</option><option value="high">Cao</option><option value="normal">Bình thường</option><option value="low">Thấp</option></select></label>
+          <label className="text-xs">ID nhân viên phụ trách<input aria-label={`ID người phụ trách khiếu nại ${row.id}`} inputMode="numeric" className="mt-1 block w-36 rounded-md border px-2 py-2" placeholder="ID hoặc để trống" value={assignments[row.id] ?? (row.assigned_to ? String(row.assigned_to) : "")} onChange={event => setAssignments(current => ({ ...current, [row.id]: event.target.value }))} /></label>
+          <Button size="sm" variant="outline" disabled={loading} onClick={() => { const raw = (assignments[row.id] ?? (row.assigned_to ? String(row.assigned_to) : "")).trim(); void load(() => updateComplaintAssignment(row.id, raw ? Number(raw) : null)); }}>Lưu phân công</Button>
+        </div>
+        {!!row.timeline?.length && <div className="space-y-1 rounded-lg border-l-2 border-green-200 pl-3"><b className="text-xs">Lịch sử xử lý</b>{row.timeline.map(event => <p key={event.id} className="text-xs text-stone-600">{new Date(event.created_at).toLocaleString("vi-VN")} · {event.status_to ? statusLabel(COMPLAINT_STATUS_LABELS, event.status_to) : event.note || event.event_type}</p>)}</div>}
+        {!!row.messages?.length && <div className="space-y-2 rounded-lg bg-stone-50 p-3"><b className="text-xs">Trao đổi và ghi chú trong hồ sơ</b>{row.messages.map(message => <p key={message.id} className={`text-sm ${message.internal_only ? "text-amber-800" : "text-stone-700"}`}><b>{message.internal_only ? "Ghi chú nội bộ · " : ""}{message.sender_name}:</b> {message.body}<span className="ml-2 text-xs text-stone-400">{new Date(message.created_at).toLocaleString("vi-VN")}</span></p>)}</div>}
+        <div className="flex flex-wrap gap-2"><label className="min-w-64 flex-1 text-xs">Ghi chú nội bộ<textarea className="mt-1 block w-full rounded-md border px-3 py-2" rows={2} maxLength={4000} placeholder="Chỉ nhân viên hỗ trợ nhìn thấy" value={internalNotes[row.id] || ""} onChange={event => setInternalNotes(current => ({ ...current, [row.id]: event.target.value }))} /></label><Button size="sm" variant="outline" disabled={internalBusy === row.id || (internalNotes[row.id] || "").trim().length < 2} onClick={async () => { const body = internalNotes[row.id].trim(); setInternalBusy(row.id); try { await sendComplaintMessage(row.id, body, true); setInternalNotes(current => ({ ...current, [row.id]: "" })); await load(); } catch (reason) { setError(reason instanceof Error ? reason.message : "Không lưu được ghi chú nội bộ."); } finally { setInternalBusy(null); } }}>{internalBusy === row.id ? "Đang lưu…" : "Lưu ghi chú nội bộ"}</Button></div>
         {!!row.evidence_url && <a className="text-sm text-green-800 underline" href={row.evidence_url} target="_blank" rel="noreferrer">Mở bằng chứng</a>}
         {row.seller_responses?.map((response, i) => <p key={i} className="text-sm">Gian hàng {response.seller_name} · {response.response}</p>)}
         {!!row.staff_note && <p className="text-sm">Phản hồi AgriSmart · {row.staff_note}</p>}

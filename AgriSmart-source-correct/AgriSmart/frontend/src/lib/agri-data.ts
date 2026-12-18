@@ -24,6 +24,8 @@ export type Product = {
   harvestPlace?: string;
   rating: number;
   reviews: number;
+  soldCount?: number;
+  createdAt?: string;
   seller: string;
   sellerId?: number | null;
   sellerRating: number;
@@ -37,6 +39,7 @@ export type Product = {
   inspector: string;
   storageCondition: string;
   stock: number;
+  hasVariants?: boolean;
 };
 
 export const formatPrice = (price: number): string =>

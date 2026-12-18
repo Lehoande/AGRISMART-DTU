@@ -95,18 +95,18 @@ export function SellerRevenuePage() {
     return () => { active = false; };
   }, []);
   const exportCsv = () => {
-    const lines = [["Mã đơn", "Ngày tạo", "Trạng thái", "Tổng đơn"], ...orders.map((order) => [order.id, new Date(order.created_at).toLocaleDateString("vi-VN"), order.status, order.seller_subtotal])];
+    const lines = [["Ngày", "Số đơn", "Số lượng", "Doanh số"], ...sales.map((row) => [row.day, row.orders, row.units, row.subtotal])];
     const csv = "\uFEFF" + lines.map((line) => line.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(",")).join("\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-    const link = document.createElement("a"); link.href = url; link.download = "doanh-thu-agrismart.csv"; link.click(); URL.revokeObjectURL(url);
+    const link = document.createElement("a"); link.href = url; link.download = `doanh-thu-agrismart-${days}-ngay.csv`; link.click(); URL.revokeObjectURL(url);
   };
   return <SellerLayout><div className="mb-6 flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-bold">Doanh thu & đơn hàng</h1><p className="text-sm text-stone-500">Số liệu từ đơn hàng có sản phẩm của cửa hàng.</p></div><Button variant="outline" onClick={exportCsv}><Download className="mr-2 size-4"/>Xuất CSV</Button></div>
     {error && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     <div className="mb-5 grid gap-3 sm:grid-cols-3">
       <Card className="p-5">
-        <div className="mb-2 flex items-center gap-2 text-sm text-stone-500"><Wallet className="size-4 text-green-700"/>Tổng doanh thu</div>
+        <div className="mb-2 flex items-center gap-2 text-sm text-stone-500"><Wallet className="size-4 text-green-700"/>Doanh thu đơn giao xong đã thanh toán</div>
         <b className="text-2xl text-green-700">{summary ? formatPrice(Number(revData?.totals.revenue ?? summary.revenue)) : "Đang tải…"}</b>
-        <p className="mt-1 text-xs text-stone-500">Đơn đã xác nhận, đang giao hoặc hoàn thành.</p>
+        <p className="mt-1 text-xs text-stone-500">Tính đơn hoàn tất, đã thanh toán và trừ khoản hoàn được ghi nhận.</p>
       </Card>
       <Card className="p-5">
         <div className="mb-2 flex items-center gap-2 text-sm text-stone-500"><ShoppingBag className="size-4 text-green-700"/>Tổng đơn hàng</div>

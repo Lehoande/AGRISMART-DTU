@@ -1,20 +1,33 @@
 import { GhnShipmentEditor } from './GhnShipmentEditor';
 import { ShipmentTracking, type TrackingDetails } from './ShipmentTracking';
+import { agriTheme } from './theme';
+import { FeedbackBanner } from './FeedbackBanner';
 import { ReturnProgress, returnIssue, type ReturnDetails } from './ReturnDetails';
+import { uploadDirectFile } from './directUpload';
 import { printAsync } from 'expo-print';
 import { launchImageLibraryAsync } from 'expo-image-picker';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 type Request = <T>(path: string, payload?: object, token?: string, method?: string, timeoutMs?: number) => Promise<T>;
-type Tab = 'summary' | 'products' | 'orders' | 'reviews' | 'support' | 'vouchers' | 'payouts';
-type Shop = { farm_name: string; farm_address: string; status: string; review_note?: string | null };
+type Tab = 'summary' | 'products' | 'batches' | 'orders' | 'reviews' | 'support' | 'vouchers' | 'payouts';
+type Shop = { farm_name: string; farm_address: string; description?: string | null; logo_url?: string | null; cover_image_url?: string | null; status: string; review_note?: string | null };
 type Summary = { products: number; inventory_units: number; orders: number; revenue: number; pending_orders: number; unpacked_orders: number; follower_count: number; saved_product_count: number; seller: Shop | null };
 type Category = { id: number; name: string };
 type CatalogItem = {
   id: number; variant_parent_id?: number | null; variant_label?: string | null; photo_count?: number; category_id?: number | null; name: string; price: number; stock: number; unit: string;
-  image_url?: string; video_url?: string | null; origin?: string; description?: string; certification?: string; region?: string;
+  image_url?: string; video_url?: string | null; origin?: string; description?: string; certification?: string; product_food_safety_status?: 'pending' | 'verified' | 'rejected' | null; region?: string;
   harvest_date?: string; storage_condition?: string; traceability_code?: string; is_active: boolean | number;
+  pending_batch_count?: number; expiring_batch_count?: number;
+};
+type ProductBatch = {
+  id: number; batch_code: string; product_id: number; product_name: string; unit: string; harvest_date: string;
+  expiry_date: string | null; quality_standard: string | null; region: string | null; storage_condition: string | null;
+  notes: string | null; quantity: number; remaining_quantity: number;
+  status: 'pending' | 'approved' | 'rejected' | 'recalled' | 'expired'; review_note: string | null; is_legacy: boolean;
 };
 type Sale = TrackingDetails & {
   can_update_order_status?: boolean;
@@ -23,7 +36,7 @@ type Sale = TrackingDetails & {
   shipping_ward?: string; shipping_district?: string; shipping_province?: string;
   id: number; status: string; payment_status: string; payment_method: string; created_at: string;
   shipping_name?: string; shipping_phone?: string; shipping_address?: string; packed_at?: string; carrier?: string; tracking_number?: string; seller_subtotal: number;
-  items: { product_id: number; product_name: string; quantity: number; unit_price: number }[];
+  items: { product_id: number; product_name: string; quantity: number; unit_price: number; batches?: { batch_code: string; quantity: number }[] }[];
 };
 type Review = { id: number; rating: number; comment?: string; customer_name?: string; product_name: string; created_at: string };
 
@@ -47,6 +60,7 @@ type Photo = { uri: string; data: string };
 const tabs: { id: Tab; label: string; icon: number }[] = [
   { id: 'summary', label: 'Tổng quan', icon: require('./assets/house.png') },
   { id: 'products', label: 'Sản phẩm', icon: require('./assets/categories.png') },
+  { id: 'batches', label: 'Lô hàng', icon: require('./assets/categories.png') },
   { id: 'orders', label: 'Đơn bán', icon: require('./assets/order-confirmed.png') },
   { id: 'reviews', label: 'Đánh giá', icon: require('./assets/order-review.png') },
   { id: 'support', label: 'Hỗ trợ', icon: require('./assets/messages.png') },
@@ -63,18 +77,21 @@ function message(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
 
-export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone }: { token: string; name: string; request: Request; pushOrder?: { id?: number } | null; onVerifyPhone: () => void }) {
-  const [traceLabel, setTraceLabel] = useState<{ id: number; image: string; code: string; name: string } | null>(null);
+export function SellerWorkspace({ token, name, userId, request, pushOrder, onVerifyPhone }: { token: string; name: string; userId: number; request: Request; pushOrder?: { id?: number } | null; onVerifyPhone: () => void }) {
+  const [traceLabel, setTraceLabel] = useState<{ id: number; image: string; code: string; name: string; batchId?: number } | null>(null);
   const [openingLabel, setOpeningLabel] = useState(false);
   const [tab, setTab] = useState<Tab>('summary');
   const [summary, setSummary] = useState<Summary | null>(null);
   const [products, setProducts] = useState<CatalogItem[]>([]);
+  const [batches, setBatches] = useState<ProductBatch[]>([]);
+  const [batchDraft, setBatchDraft] = useState({ product_id: '', quantity: '', harvest_date: new Date().toISOString().slice(0, 10), expiry_date: '', quality_standard: '', region: '', storage_condition: '', notes: '' });
   const [categories, setCategories] = useState<Category[]>([]);
   const [orders, setOrders] = useState<Sale[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [payouts, setPayouts] = useState<SellerPayout[]>([]);
   const [vouchers, setVouchers] = useState<ShopVoucher[]>([]);
   const [voucherDraft, setVoucherDraft] = useState(emptyVoucher);
+  const [storefrontDraft, setStorefrontDraft] = useState({ description: '', logo_url: '', cover_image_url: '' });
   const [issues, setIssues] = useState<SellerIssue[]>([]);
   const [traffic, setTraffic] = useState<{ product_views: number; shop_views: number; viewers: number; purchasers: number } | null>(null);
   const [report, setReport] = useState<ReportLine[]>([]);
@@ -87,6 +104,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
   const [variantDraft, setVariantDraft] = useState<{ parentId: number; id?: number; label: string; unit: string; price: string; stock: string } | null>(null);
   const [editor, setEditor] = useState<{ product?: CatalogItem } | null>(null);
   const [orderFilter, setOrderFilter] = useState<(typeof orderStatuses)[number]['id']>('all');
+  const [inventoryFilter, setInventoryFilter] = useState<'all' | 'low' | 'out'>('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -118,6 +136,11 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
         const shop = await request<Summary>('/seller/summary', undefined, token);
         if (!active) return;
         setSummary(shop);
+        setStorefrontDraft({
+          description: shop.seller?.description || '',
+          logo_url: shop.seller?.logo_url || '',
+          cover_image_url: shop.seller?.cover_image_url || '',
+        });
         if (tab !== 'summary' && shop.seller?.status !== 'approved') return;
         if (tab === 'summary') {
           const lines = await request<ReportLine[]>(`/seller/sales-report?days=${days}`, undefined, token);
@@ -129,6 +152,16 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
         } else if (tab === 'products') {
           const items = await request<CatalogItem[]>('/seller/products', undefined, token);
           if (active) setProducts(items);
+        } else if (tab === 'batches') {
+          const [items, lots] = await Promise.all([
+            request<CatalogItem[]>('/seller/products', undefined, token),
+            request<ProductBatch[]>('/seller/batches', undefined, token),
+          ]);
+          if (active) {
+            setProducts(items);
+            setBatches(lots);
+            setBatchDraft(current => ({ ...current, product_id: current.product_id || String(items.find(item => item.is_active && item.product_food_safety_status === 'verified' && !item.variant_parent_id)?.id || '') }));
+          }
         } else if (tab === 'orders') {
           const items = await request<Sale[]>('/seller/orders', undefined, token);
           if (active) setOrders(items);
@@ -168,6 +201,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
       setPacking(null);
       setReturnDraft(null);
       setVariantDraft(null);
+      if (path === '/seller/batches' && method === 'POST') setBatchDraft(current => ({ ...current, quantity: '', expiry_date: '', quality_standard: '', region: '', notes: '' }));
       setResponseDraft(null);
       setReload(value => value + 1);
     } catch (reason) {
@@ -185,7 +219,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
       setReload(value => value + 1);
     }} />;
 
-  if (editor) return <ProductEditor item={editor.product} categories={categories} request={request} token={token}
+  if (editor) return <ProductEditor item={editor.product} categories={categories} request={request} token={token} sellerId={userId}
     onClose={() => setEditor(null)} onSaved={() => {
       setEditor(null);
       setNotice('Đã lưu sản phẩm.');
@@ -202,6 +236,16 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
   const visibleProducts = products.filter(item => !item.variant_parent_id &&
     [item, ...(variantsByParent.get(item.id) ?? [])].some(option =>
       option.name.toLocaleLowerCase('vi-VN').includes(search.trim().toLocaleLowerCase('vi-VN'))));
+  const inventoryStatus = (item: CatalogItem) => {
+    const variants = variantsByParent.get(item.id) ?? [];
+    const stockValues = variants.length ? variants.map(option => Number(option.stock)) : [Number(item.stock)];
+    if (stockValues.every(stock => stock <= 0)) return 'out';
+    if (stockValues.some(stock => stock > 0 && stock <= 10)) return 'low';
+    return 'ok';
+  };
+  const lowStockCount = visibleProducts.filter(item => inventoryStatus(item) === 'low').length;
+  const outOfStockCount = visibleProducts.filter(item => inventoryStatus(item) === 'out').length;
+  const filteredProducts = visibleProducts.filter(item => inventoryFilter === 'all' || inventoryStatus(item) === inventoryFilter);
   const query = orderQuery.trim().replace(/^#/, '').toLocaleLowerCase('vi-VN');
   const visibleOrders = orders.filter(order => (orderFilter === 'all' || order.status === orderFilter ||
     (orderFilter === 'unpacked' && order.status === 'confirmed' && !order.packed_at)) &&
@@ -222,6 +266,17 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
     } finally {
       setOpeningLabel(false);
     }
+  }
+
+  async function openBatchTraceLabel(id: number) {
+    setOpeningLabel(true);
+    setTraceLabel(null);
+    try {
+      const label = await request<{ image: string; code: string; name: string }>(`/seller/batches/${id}/trace-label`, undefined, token);
+      setTraceLabel({ ...label, id, batchId: id });
+    } catch (reason) {
+      Alert.alert('Không mở được tem QR', reason instanceof Error ? reason.message : 'Hãy thử lại.');
+    } finally { setOpeningLabel(false); }
   }
 
   async function printTraceLabel(label: { image: string; code: string; name: string }) {
@@ -279,9 +334,9 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
         {!canManage && <Text accessibilityRole="text" style={styles.muted}>
           {summary ? 'Gian hàng cần được duyệt trước khi quản lý bán hàng.' : 'Đang kiểm tra hồ sơ gian hàng…'}
         </Text>}
-        {!!notice && <Text accessibilityRole="alert" style={styles.notice}>{notice}</Text>}
+        {!!notice && <FeedbackBanner tone="success" message={notice} />}
         {!!error && <View style={styles.card}>
-          <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
+          <FeedbackBanner tone="error" message={error} />
           <SellerButton label="Thử lại" secondary onPress={() => setReload(value => value + 1)} />
         </View>}
         {tab === 'summary' && (
@@ -293,6 +348,33 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
                 ? shopStatus[summary.seller.status] ?? summary.seller.status : 'Chưa có hồ sơ gian hàng'}</Text>}
               {!!summary?.seller?.review_note && <Text style={styles.shopText}>{summary.seller.review_note}</Text>}
             </View>
+            {summary?.seller && <View style={styles.card}>
+              <Text accessibilityRole="header" style={styles.title}>Hồ sơ công khai gian hàng</Text>
+              <Text style={styles.muted}>Cập nhật giới thiệu, logo và ảnh bìa. Nội dung này không thay đổi trạng thái duyệt cửa hàng.</Text>
+              <View style={styles.field}>
+                <Text style={styles.name}>Giới thiệu cửa hàng</Text>
+                <TextInput accessibilityLabel="Giới thiệu cửa hàng" value={storefrontDraft.description} maxLength={1000}
+                  onChangeText={description => setStorefrontDraft(current => ({ ...current, description }))} multiline
+                  placeholder="Giới thiệu nông sản và cách cửa hàng thu hoạch, bảo quản…" placeholderTextColor="#64746a"
+                  style={[styles.input, styles.storefrontDescription]} />
+                <Text style={styles.muted}>{storefrontDraft.description.length}/1000</Text>
+              </View>
+              <View style={styles.field}>
+                <Text style={styles.name}>Liên kết HTTPS đến logo</Text>
+                <TextInput accessibilityLabel="Liên kết logo" value={storefrontDraft.logo_url} maxLength={1000}
+                  onChangeText={logo_url => setStorefrontDraft(current => ({ ...current, logo_url }))} autoCapitalize="none"
+                  keyboardType="url" placeholder="https://…" placeholderTextColor="#64746a" style={styles.input} />
+              </View>
+              <View style={styles.field}>
+                <Text style={styles.name}>Liên kết HTTPS đến ảnh bìa</Text>
+                <TextInput accessibilityLabel="Liên kết ảnh bìa" value={storefrontDraft.cover_image_url} maxLength={1000}
+                  onChangeText={cover_image_url => setStorefrontDraft(current => ({ ...current, cover_image_url }))} autoCapitalize="none"
+                  keyboardType="url" placeholder="https://…" placeholderTextColor="#64746a" style={styles.input} />
+              </View>
+              {!!storefrontDraft.cover_image_url && <Image source={{ uri: storefrontDraft.cover_image_url }} style={styles.storefrontPreview} />}
+              <SellerButton label={busy ? 'Đang lưu…' : 'Lưu hồ sơ gian hàng'} disabled={busy}
+                onPress={() => void runUpdate('/seller/profile/storefront', 'PATCH', storefrontDraft, 'Đã cập nhật hồ sơ công khai gian hàng.')} />
+            </View>}
             {summary?.seller?.status === 'approved' && <View style={styles.card}>
               <Text accessibilityRole="header" style={styles.title}>Việc cần làm</Text>
               <View style={styles.wrapped}>
@@ -359,18 +441,36 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
               <Text style={styles.muted}>Gian hàng cần được duyệt trước khi đăng sản phẩm mới.</Text>}
             <TextInput accessibilityLabel="Tìm trong sản phẩm" placeholder="Tìm trong sản phẩm" placeholderTextColor="#64746a"
               value={search} onChangeText={setSearch} style={styles.input} />
-            {!loading && !visibleProducts.length && <Text style={styles.muted}>{search.trim()
-              ? 'Không tìm thấy sản phẩm phù hợp.' : 'Gian hàng chưa có sản phẩm.'}</Text>}
-            {visibleProducts.map(item => (
+            <Text style={styles.muted}>Sản phẩm chỉ hiển thị cho người mua sau khi minh chứng ATTP được quản trị viên xác minh.</Text>
+            <View style={styles.wrapped} accessibilityRole="tablist">
+              {([
+                ['all', `Tất cả · ${visibleProducts.length}`],
+                ['low', `Sắp hết · ${lowStockCount}`],
+                ['out', `Hết hàng · ${outOfStockCount}`],
+              ] as const).map(([value, label]) => <Pressable key={value} accessibilityRole="tab" accessibilityState={{ selected: inventoryFilter === value }}
+                onPress={() => setInventoryFilter(value)} style={[styles.inventoryChip, inventoryFilter === value && styles.inventoryChipSelected]}>
+                <Text style={[styles.inventoryChipText, inventoryFilter === value && styles.inventoryChipTextSelected]}>{label}</Text>
+              </Pressable>)}
+            </View>
+            {!loading && !filteredProducts.length && <Text style={styles.muted}>{search.trim()
+              ? 'Không tìm thấy sản phẩm phù hợp.' : inventoryFilter !== 'all' ? 'Không có sản phẩm thuộc bộ lọc này.' : 'Gian hàng chưa có sản phẩm.'}</Text>}
+            {filteredProducts.map(item => (
               <View key={item.id} style={styles.card}>
                 <View style={styles.row}>
                   <Text style={[styles.name, styles.grow]}>{item.name}</Text>
-                  <Text style={styles.status}>{item.is_active ? 'Đang hiển thị' : 'Đã ẩn'}</Text>
+                  <Text style={!item.is_active ? styles.status : item.product_food_safety_status === 'rejected' ? styles.error : item.product_food_safety_status === 'pending' || !item.product_food_safety_status ? styles.stockLowStatus : inventoryStatus(item) === 'out' ? styles.stockOutStatus : inventoryStatus(item) === 'low' ? styles.stockLowStatus : styles.status}>
+                    {!item.is_active ? 'Đã ẩn' : item.product_food_safety_status === 'verified' ? inventoryStatus(item) === 'out' ? 'Hết hàng' : inventoryStatus(item) === 'low' ? 'Sắp hết' : 'Đang hiển thị' : item.product_food_safety_status === 'pending' ? 'Chờ xác minh ATTP' : item.product_food_safety_status === 'rejected' ? 'Bổ sung minh chứng ATTP' : 'Chưa khai báo ATTP'}
+                  </Text>
                 </View>
                 <Text style={styles.notice}>{money.format(Number(item.price))} / {item.unit}</Text>
                 <Text style={styles.muted}>Tồn kho · {item.stock} {item.unit}{item.traceability_code ? ` · ${item.traceability_code}` : ''}</Text>
+                {!!item.pending_batch_count && <Text style={styles.stockLowStatus}>{item.pending_batch_count} lô đang chờ quản trị viên duyệt</Text>}
+                {!!item.expiring_batch_count && <Text style={styles.stockLowStatus}>{item.expiring_batch_count} lô sắp hết hạn · kiểm tra mục Lô hàng</Text>}
+                <Text style={item.product_food_safety_status === 'verified' ? styles.notice : item.product_food_safety_status === 'rejected' ? styles.error : styles.muted}>
+                  Minh chứng ATTP · {item.product_food_safety_status === 'verified' ? 'Đã xác minh' : item.product_food_safety_status === 'pending' ? 'Đang chờ duyệt' : item.product_food_safety_status === 'rejected' ? 'Bị từ chối · cần tải lại' : 'Chưa tải lên'}
+                </Text>
                 <View style={styles.wrapped}>
-                  {!!item.is_active && !!item.traceability_code?.trim() && (
+                  {!!item.is_active && item.product_food_safety_status === 'verified' && !!item.traceability_code?.trim() && (
                     <SellerButton label="Xem tem QR" secondary disabled={busy || openingLabel} onPress={() => void openTraceLabel(item.id)} />
                   )}
                   <SellerButton label="Chỉnh sửa" secondary disabled={busy} onPress={() => setEditor({ product: item })} />
@@ -398,7 +498,8 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
                   </View>
                 </View>)}
                 {variantDraft?.parentId === item.id && <View style={styles.card}>
-                  <Text style={styles.name}>{variantDraft.id ? variantDraft.label : 'Quy cách mới'}</Text>
+                  <Text style={styles.name}>{variantDraft.id ? variantDraft.label : 'Thêm quy cách bán (500 g, 1 kg…)'}</Text>
+                  {!variantDraft.id && <Text style={styles.muted}>Mỗi quy cách có giá và tồn kho riêng; người mua chọn cỡ khi mua.</Text>}
                   {([
                     ['label', 'Tên quy cách (ví dụ Túi 500 g)'],
                     ['unit', 'Đơn vị bán (ví dụ túi)'],
@@ -419,7 +520,7 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
                     <SellerButton label="Đóng" secondary disabled={busy} onPress={() => setVariantDraft(null)} />
                   </View>
                 </View>}
-                {traceLabel?.id === item.id && !!item.is_active && (
+                {!traceLabel?.batchId && traceLabel?.id === item.id && !!item.is_active && (
                   <View style={styles.card}>
                     <Image accessibilityLabel={`Tem QR truy xuất ${traceLabel.name}`} source={{ uri: traceLabel.image }}
                       style={{ width: 220, height: 220, maxWidth: '100%', alignSelf: 'center' }} resizeMode="contain" />
@@ -432,6 +533,53 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
                 )}
               </View>
             ))}
+          </>
+        )}
+        {canManage && tab === 'batches' && (
+          <>
+            <Text accessibilityRole="header" style={styles.title}>Lô hàng</Text>
+            <Text style={styles.muted}>Minh chứng ATTP thuộc sản phẩm. Mỗi lô lưu riêng ngày thu hoạch, hạn dùng và lượng hàng; lô mới phải được duyệt trước khi cộng vào tồn bán.</Text>
+            <View style={styles.card}>
+              <Text style={styles.name}>Chọn sản phẩm đã xác minh ATTP</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.actions}>
+                {products.filter(item => item.is_active && item.product_food_safety_status === 'verified').map(item => (
+                  <SellerButton key={item.id} label={`${item.name}${item.variant_label ? ` · ${item.variant_label}` : ''}`} secondary={batchDraft.product_id !== String(item.id)} disabled={busy}
+                    onPress={() => setBatchDraft(current => ({ ...current, product_id: String(item.id) }))} />
+                ))}
+              </ScrollView>
+              {!products.some(item => item.is_active && item.product_food_safety_status === 'verified') && <Text style={styles.muted}>Chưa có sản phẩm đang bán đã được xác minh ATTP.</Text>}
+              {([['quantity', 'Số lượng lô'], ['harvest_date', 'Ngày thu hoạch · YYYY-MM-DD'], ['expiry_date', 'Hạn sử dụng · YYYY-MM-DD (không bắt buộc)'], ['quality_standard', 'Tiêu chuẩn chất lượng'], ['region', 'Vùng thu hoạch'], ['storage_condition', 'Điều kiện bảo quản'], ['notes', 'Ghi chú']] as const).map(([key, label]) => (
+                <TextInput key={key} accessibilityLabel={label} placeholder={label} placeholderTextColor="#64746a" style={styles.input}
+                  value={batchDraft[key]} editable={!busy} keyboardType={key === 'quantity' ? 'numeric' : 'default'} maxLength={key === 'notes' ? 255 : key === 'quality_standard' || key === 'region' ? 160 : 255}
+                  onChangeText={value => setBatchDraft(current => ({ ...current, [key]: value }))} />
+              ))}
+              <SellerButton label={busy ? 'Đang gửi duyệt…' : 'Tạo lô chờ duyệt'} disabled={busy || !batchDraft.product_id || !/^\d+$/.test(batchDraft.quantity) || Number(batchDraft.quantity) < 1 || !/^\d{4}-\d{2}-\d{2}$/.test(batchDraft.harvest_date)}
+                onPress={() => void runUpdate('/seller/batches', 'POST', {
+                  product_id: Number(batchDraft.product_id), quantity: Number(batchDraft.quantity), harvest_date: batchDraft.harvest_date,
+                  expiry_date: batchDraft.expiry_date || null, quality_standard: batchDraft.quality_standard,
+                  region: batchDraft.region, storage_condition: batchDraft.storage_condition, notes: batchDraft.notes,
+                }, 'Lô đã gửi quản trị viên duyệt; số lượng chưa cộng vào tồn bán.')} />
+            </View>
+            {!loading && !batches.length && <Text style={styles.muted}>Chưa có lô hàng. Tồn kho cũ sẽ được giữ trong lô chuyển tiếp cho đến khi bạn tạo lô chi tiết.</Text>}
+            {batches.map(batch => <View key={batch.id} style={styles.card}>
+              <View style={styles.row}><Text style={[styles.name, styles.grow]}>{batch.product_name}</Text>
+                <Text style={batch.status === 'approved' ? styles.status : batch.status === 'pending' ? styles.stockLowStatus : styles.error}>{batch.status === 'approved' ? 'Đã duyệt' : batch.status === 'pending' ? 'Chờ duyệt' : batch.status === 'recalled' ? 'Đã thu hồi' : batch.status === 'expired' ? 'Đã hết hạn' : 'Bị từ chối'}</Text>
+              </View>
+              {!!batch.is_legacy && <Text style={styles.muted}>Lô chuyển tiếp · tồn kho cũ chưa gắn thông tin thu hoạch chi tiết.</Text>}
+              <Text style={styles.muted}>Mã lô · {batch.batch_code} · Thu hoạch · {String(batch.harvest_date).slice(0, 10)}{batch.expiry_date ? ` · Hạn dùng · ${String(batch.expiry_date).slice(0, 10)}` : ''}</Text>
+              <Text style={styles.muted}>Còn {Number(batch.remaining_quantity).toLocaleString('vi-VN')} / {Number(batch.quantity).toLocaleString('vi-VN')} {batch.unit}</Text>
+              {[batch.region, batch.quality_standard, batch.storage_condition].filter(Boolean).length > 0 && <Text style={styles.muted}>{[batch.region, batch.quality_standard, batch.storage_condition].filter(Boolean).join(' · ')}</Text>}
+              {!!batch.review_note && <Text style={styles.error}>Phản hồi · {batch.review_note}</Text>}
+              {!!batch.expiry_date && batch.status === 'approved' && new Date(batch.expiry_date).getTime() <= Date.now() + 14 * 86400000 && new Date(batch.expiry_date).getTime() >= Date.now() && <Text style={styles.stockLowStatus}>Lô sắp hết hạn trong 14 ngày.</Text>}
+              {batch.status === 'approved' && !batch.is_legacy && <View style={styles.wrapped}>
+                <SellerButton label="Xem tem QR" secondary disabled={openingLabel || busy} onPress={() => void openBatchTraceLabel(batch.id)} />
+              </View>}
+              {traceLabel?.batchId === batch.id && <View style={styles.card}>
+                <Image accessibilityLabel={`Tem QR lô ${traceLabel.code}`} source={{ uri: traceLabel.image }} style={{ width: 220, height: 220, maxWidth: '100%', alignSelf: 'center' }} resizeMode="contain" />
+                <Text selectable style={styles.name}>{traceLabel.code}</Text>
+                <View style={styles.actions}><SellerButton label="In tem QR" onPress={() => void printTraceLabel(traceLabel)} /><SellerButton label="Đóng tem" secondary onPress={() => setTraceLabel(null)} /></View>
+              </View>}
+            </View>)}
           </>
         )}
         {canManage && tab === 'orders' && (
@@ -458,9 +606,12 @@ export function SellerWorkspace({ token, name, request, pushOrder, onVerifyPhone
                   {!!order.shipping_name && <Text style={styles.muted}>{order.shipping_name}</Text>}
                   {!!order.shipping_address && <Text style={styles.muted}>{order.shipping_address}</Text>}
                   {order.items.map(item => (
-                    <View key={item.product_id} style={styles.row}>
-                      <Text style={[styles.muted, styles.grow]}>{item.quantity} × {item.product_name}</Text>
-                      <Text style={styles.notice}>{money.format(Number(item.unit_price) * item.quantity)}</Text>
+                    <View key={item.product_id}>
+                      <View style={styles.row}>
+                        <Text style={[styles.muted, styles.grow]}>{item.quantity} × {item.product_name}</Text>
+                        <Text style={styles.notice}>{money.format(Number(item.unit_price) * item.quantity)}</Text>
+                      </View>
+                      {!!item.batches?.length && <Text style={styles.notice}>Lô đã xuất · {item.batches.map(batch => `${batch.batch_code} (${batch.quantity})`).join(', ')}</Text>}
                     </View>
                   ))}
                   <Text style={styles.name}>Tạm tính của gian hàng · {money.format(Number(order.seller_subtotal))}</Text>
@@ -676,8 +827,8 @@ const productFields = [
   { key: 'description', label: 'Mô tả', max: 5000 },
 ] as const;
 
-function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
-  item?: CatalogItem; categories: Category[]; token: string; request: Request; onClose: () => void; onSaved: () => void;
+function ProductEditor({ item, categories, token, request, sellerId, onClose, onSaved }: {
+  item?: CatalogItem; categories: Category[]; token: string; request: Request; sellerId: number; onClose: () => void; onSaved: () => void;
 }) {
   const [form, setForm] = useState(() => ({
     name: item?.name ?? '', price: item ? String(item.price) : '', stock: item ? String(item.stock) : '0',
@@ -687,12 +838,42 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
   }));
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [video, setVideo] = useState<{ uri: string; name: string } | null>(null);
+  const [certificate, setCertificate] = useState<{ uri: string; name: string; mimeType: string; size: number } | null>(null);
   const [picking, setPicking] = useState(false);
   const savedProductId = useRef(item?.id);
   const [category, setCategory] = useState<number | null>(item?.category_id ?? null);
+  const [draftReady, setDraftReady] = useState(false);
+  const productDraftKey = `agrismart.seller.product-draft.${sellerId}.${item?.id ?? 'new'}`;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const submitLock = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    void AsyncStorage.getItem(productDraftKey).then(raw => {
+      if (!raw || !active) return;
+      try {
+        const stored = JSON.parse(raw) as { form?: Partial<typeof form>; category?: number | null; savedAt?: number };
+        if (!stored.form || !Number.isFinite(stored.savedAt) || Date.now() - Number(stored.savedAt) > 30 * 24 * 60 * 60 * 1000) return;
+        setForm(current => ({ ...current, ...stored.form }));
+        if (stored.category === null || Number.isSafeInteger(stored.category)) setCategory(stored.category ?? null);
+      } catch { /* Ignore invalid local draft content. */ }
+    }).catch(() => {}).finally(() => { if (active) setDraftReady(true); });
+    return () => { active = false; };
+  }, [productDraftKey]);
+
+  useEffect(() => {
+    if (!draftReady) return;
+    const timer = setTimeout(() => {
+      void AsyncStorage.setItem(productDraftKey, JSON.stringify({ form, category, savedAt: Date.now() })).catch(() => {});
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [category, draftReady, form, productDraftKey]);
+
+  function closeEditor() {
+    void AsyncStorage.setItem(productDraftKey, JSON.stringify({ form, category, savedAt: Date.now() })).catch(() => {});
+    onClose();
+  }
 
   async function pickVideo() {
     if (picking || saving) return;
@@ -736,6 +917,27 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
     }
   }
 
+  async function pickCertificate() {
+    if (picking || saving) return;
+    setPicking(true);
+    setError('');
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'], copyToCacheDirectory: true,
+      });
+      if (result.canceled) return;
+      const file = result.assets[0];
+      const extension = file.name.split('.').pop()?.toLocaleLowerCase('en-US');
+      const mimeType = file.mimeType || ({ pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' } as Record<string, string>)[extension ?? ''];
+      if (!mimeType || !['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+        throw new Error('Chỉ chấp nhận minh chứng PDF, JPG, PNG hoặc WebP.');
+      }
+      if ((file.size ?? 0) > 5 * 1024 * 1024) throw new Error('Minh chứng ATTP tối đa 5 MB.');
+      setCertificate({ uri: file.uri, name: file.name, mimeType, size: file.size ?? 0 });
+    } catch (reason) { setError(message(reason, 'Không chọn được minh chứng ATTP.')); }
+    finally { setPicking(false); }
+  }
+
   async function save() {
     if (submitLock.current || picking) return;
     const name = form.name.trim();
@@ -755,6 +957,11 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
       setError('Sản phẩm cần từ 2 đến 4 ảnh.');
       return;
     }
+    const certificateRequired = !item || (item.product_food_safety_status !== 'pending' && item.product_food_safety_status !== 'verified');
+    if (certificateRequired && !certificate) {
+      setError('Cần đính kèm minh chứng ATTP. Sản phẩm chỉ xuất hiện với người mua sau khi quản trị viên xác minh.');
+      return;
+    }
     const harvest = form.harvest_date.trim();
     if (harvest && (!/^\d{4}-\d{2}-\d{2}$/.test(harvest) || Number.isNaN(Date.parse(harvest))
       || new Date(harvest).toISOString().slice(0, 10) !== harvest)) {
@@ -766,6 +973,12 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
     try {
       const api = process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '');
       let videoBytes: ArrayBuffer | undefined;
+      let certificateDataUrl: string | undefined;
+      if (certificate) {
+        const data = await FileSystem.readAsStringAsync(certificate.uri, { encoding: FileSystem.EncodingType.Base64 });
+        if (!data || data.length > Math.ceil(5 * 1024 * 1024 / 3) * 4 + 8) throw new Error('Không đọc được tệp minh chứng hoặc tệp vượt quá 5 MB.');
+        certificateDataUrl = `data:${certificate.mimeType};base64,${data}`;
+      }
       if (video) {
         if (!api) throw new Error('Chưa cấu hình địa chỉ API.');
         const local = await fetch(video.uri);
@@ -776,34 +989,67 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
       }
       const videoUrl = form.video_url.trim();
       const id = savedProductId.current;
+      const productPhotos = await Promise.all(photos.map(async photo => {
+        const size = Math.floor(photo.data.length * 3 / 4);
+        const upload = await uploadDirectFile({
+          request, token,
+          signPath: id ? `/seller/products/${id}/photos/upload-url` : '/seller/product-photos/upload-url',
+          uri: photo.uri, mimeType: 'image/jpeg', size,
+        });
+        return upload
+          ? { upload_id: upload.upload_id, mimeType: upload.mime_type, size: upload.size }
+          : { mimeType: 'image/jpeg', data: photo.data };
+      }));
       const result = await request<{ id?: number }>(id ? `/products/${id}` : '/products', {
         name, price, stock, unit: form.unit.trim(), origin: form.origin.trim(),
         region: form.region.trim() || null, harvest_date: harvest || null, certification: form.certification.trim() || null,
         storage_condition: form.storage_condition.trim() || null, image_url: form.image_url.trim(),
         ...(!video && !/^\/(?:api\/)?products\/\d+\/video$/.test(videoUrl) && { video_url: videoUrl || null }),
         description: form.description.trim(), category_id: category,
-        ...(!id && { photos: photos.map(photo => ({ mimeType: 'image/jpeg', data: photo.data })) }),
+        ...(!id && { photos: productPhotos }),
       }, token, id ? 'PATCH' : 'POST');
       savedProductId.current = id ?? result.id;
       if (videoBytes && savedProductId.current) {
-        const uploaded = await fetch(`${api}/seller/products/${savedProductId.current}/video`, {
-          method: 'PUT',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'video/mp4' },
-          body: videoBytes,
+        const signed = await uploadDirectFile({
+          request, token, signPath: `/seller/products/${savedProductId.current}/video/upload-url`,
+          uri: video!.uri, mimeType: 'video/mp4', size: videoBytes.byteLength,
         });
-        if (!uploaded.ok) {
-          const response = await uploaded.json().catch(() => null);
-          throw new Error(response?.message || 'Không tải được video sản phẩm.');
+        if (signed) {
+          await request(`/seller/products/${savedProductId.current}/video/confirm`, {
+            upload_id: signed.upload_id, mime_type: signed.mime_type,
+          }, token);
+        } else {
+          const uploaded = await fetch(`${api}/seller/products/${savedProductId.current}/video`, {
+            method: 'PUT',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'video/mp4' },
+            body: videoBytes,
+          });
+          if (!uploaded.ok) {
+            const response = await uploaded.json().catch(() => null);
+            throw new Error(response?.message || 'Không tải được video sản phẩm.');
+          }
         }
+      }
+      if (certificateDataUrl && savedProductId.current) {
+        const signed = await uploadDirectFile({
+          request, token, signPath: `/seller/products/${savedProductId.current}/food-safety-certificate/upload-url`,
+          uri: certificate!.uri, mimeType: certificate!.mimeType, size: certificate!.size,
+        });
+        await request(`/seller/products/${savedProductId.current}/food-safety-certificate`, {
+          ...(signed
+            ? { upload_id: signed.upload_id, mime_type: signed.mime_type, size: signed.size, file_name: certificate?.name }
+            : { file_data: certificateDataUrl, file_name: certificate?.name }),
+        }, token, 'PUT');
       }
       if (id && photos.length && savedProductId.current) {
         await request(`/seller/products/${savedProductId.current}/photos`, {
-          images: photos.map(photo => ({ mimeType: 'image/jpeg', data: photo.data })),
+          images: productPhotos,
         }, token, 'PUT');
       }
+      await AsyncStorage.removeItem(productDraftKey).catch(() => {});
       onSaved();
     } catch (reason) {
-      const note = savedProductId.current && !item && (photos.length || video) ? ' Sản phẩm đã được tạo. Bấm Lưu để thử lại phần tải ảnh hoặc video.' : '';
+      const note = savedProductId.current && !item && (photos.length || video || certificate) ? ' Sản phẩm đã được tạo. Bấm Lưu để thử lại phần tải tệp còn thiếu.' : '';
       setError(message(reason, 'Không lưu được sản phẩm.') + note);
     } finally {
       submitLock.current = false;
@@ -815,7 +1061,7 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
     <ScrollView style={styles.page} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <View style={styles.row}>
         <Text accessibilityRole="header" style={[styles.title, styles.grow]}>{item ? 'Chỉnh sửa sản phẩm' : 'Đăng sản phẩm'}</Text>
-        <SellerButton label="Quay lại" secondary disabled={saving} onPress={onClose} />
+        <SellerButton label="Quay lại" secondary disabled={saving} onPress={closeEditor} />
       </View>
       <View style={styles.card}>
         <Text style={styles.name}>Danh mục</Text>
@@ -827,6 +1073,12 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
         </View>
         <SellerButton label={picking ? 'Đang mở thư viện…' : 'Chọn từ 2 đến 4 ảnh'} secondary disabled={saving || picking}
           onPress={() => void pickPhotos()} />
+        <Text style={styles.name}>Minh chứng ATTP · Bắt buộc để hiển thị sản phẩm</Text>
+        <Text style={styles.muted}>Đính kèm giấy chứng nhận hoặc hồ sơ an toàn thực phẩm (PDF, JPG, PNG, WebP, tối đa 5 MB). Sản phẩm được giữ ẩn cho đến khi quản trị viên xác minh.</Text>
+        <SellerButton label={picking ? 'Đang mở tệp…' : certificate ? 'Đổi minh chứng ATTP' : item?.product_food_safety_status === 'verified' ? 'Thay minh chứng ATTP' : 'Đính kèm minh chứng ATTP'} secondary disabled={saving || picking}
+          onPress={() => void pickCertificate()} />
+        {certificate && <View style={styles.row}><Text style={[styles.muted, styles.grow]}>{certificate.name} · {(certificate.size / 1024).toFixed(0)} KB · Chờ duyệt</Text><SellerButton label="Gỡ" secondary disabled={saving} onPress={() => setCertificate(null)} /></View>}
+        {item?.product_food_safety_status === 'verified' && !certificate && <Text style={styles.notice}>Minh chứng hiện tại đã được xác minh. Thay tệp sẽ đưa sản phẩm về trạng thái chờ duyệt và tạm ẩn khỏi người mua.</Text>}
         {!!item?.photo_count && !photos.length && <Text style={styles.muted}>{item.photo_count} ảnh đã lưu. Chọn ảnh mới để thay bộ ảnh.</Text>}
         {!!photos.length && <ScrollView horizontal contentContainerStyle={styles.actions}>
           {photos.map((photo, index) => (
@@ -838,6 +1090,7 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
         </ScrollView>}
         <SellerButton label="Chọn video MP4 từ thư viện" secondary disabled={saving || picking} onPress={() => void pickVideo()} />
         <Text style={styles.muted}>1 video MP4, tối đa 10 MB.</Text>
+        <Text style={styles.muted}>Nội dung biểu mẫu tự lưu trên thiết bị. Ảnh và video cần chọn lại nếu bạn đóng màn hình trước khi lưu.</Text>
         {video && <View style={styles.field}>
           <Text style={styles.muted}>{video.name}</Text>
           <SellerButton label="Bỏ video đã chọn" secondary disabled={saving} onPress={() => setVideo(null)} />
@@ -858,7 +1111,7 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
               onChangeText={value => setForm(current => ({ ...current, [key]: value }))} />
           </View>
         ))}
-        {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+        {!!error && <FeedbackBanner tone="error" message={error} />}
         <SellerButton label={saving ? 'Đang lưu…' : 'Lưu sản phẩm'} disabled={saving || picking} onPress={() => void save()} />
       </View>
     </ScrollView>
@@ -866,39 +1119,48 @@ function ProductEditor({ item, categories, token, request, onClose, onSaved }: {
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: '#fafaf9' },
-  photo: { width: 76, height: 76, borderRadius: 8, backgroundColor: '#edf7ee' },
+  page: { flex: 1, backgroundColor: agriTheme.color.background },
+  photo: { width: 76, height: 76, borderRadius: agriTheme.control.radius, backgroundColor: agriTheme.color.sellerSurface },
   content: { padding: 14, gap: 12 },
-  card: { backgroundColor: '#fff', borderRadius: 13, borderWidth: 1, borderColor: '#e5ebe3', padding: 12, gap: 8 },
-  title: { color: '#19362a', fontSize: 23, fontWeight: '800' },
-  name: { color: '#19362a', fontWeight: '700', fontSize: 15 },
+  card: { backgroundColor: agriTheme.color.surface, borderRadius: 13, borderWidth: 1, borderColor: agriTheme.color.sellerBorder, padding: 12, gap: 8 },
+  title: { color: agriTheme.color.text, fontSize: 23, fontWeight: '800' },
+  name: { color: agriTheme.color.heading, fontWeight: '700', fontSize: 15 },
   grow: { flex: 1 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   actions: { flexDirection: 'row', gap: 8 },
   wrapped: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   field: { gap: 4 },
-  button: { backgroundColor: '#14532d', minHeight: 44, alignItems: 'center', justifyContent: 'center',
-    borderRadius: 10, paddingHorizontal: 12 },
-  buttonText: { color: '#fff', fontWeight: '700' },
-  secondary: { backgroundColor: '#edf7ee' },
-  secondaryText: { color: '#14532d', fontWeight: '700' },
+  button: { backgroundColor: agriTheme.color.primary, minHeight: agriTheme.control.minHeight, alignItems: 'center', justifyContent: 'center',
+    borderRadius: agriTheme.control.radius, paddingHorizontal: 12 },
+  buttonText: { color: agriTheme.color.onPrimary, fontWeight: '700' },
+  secondary: { backgroundColor: agriTheme.color.sellerSurface },
+  secondaryText: { color: agriTheme.color.secondaryText, fontWeight: '700' },
   disabled: { opacity: 0.45 },
-  input: { backgroundColor: '#fff', borderColor: '#c8d5c7', borderWidth: 1, borderRadius: 10, padding: 11, color: '#19362a' },
-  muted: { color: '#52645a', lineHeight: 20 },
-  notice: { color: '#14532d', fontWeight: '800' },
-  error: { color: '#a52a24' },
-  status: { color: '#14532d', backgroundColor: '#fef3c7', borderRadius: 8, paddingHorizontal: 7, paddingVertical: 4, fontSize: 12 },
-  shopCard: { backgroundColor: '#14532d', padding: 16, borderRadius: 16, gap: 7 },
-  shopName: { color: '#fff', fontWeight: '800', fontSize: 22 },
-  shopText: { color: '#dcfce7', lineHeight: 20 },
+  input: { backgroundColor: agriTheme.color.surface, borderColor: agriTheme.color.inputBorder, borderWidth: 1, borderRadius: 10,
+    minHeight: agriTheme.control.minHeight, padding: 11, color: agriTheme.color.heading },
+  muted: { color: agriTheme.color.muted, lineHeight: 20 },
+  notice: { color: agriTheme.color.primaryHover, fontWeight: '800' },
+  error: { color: agriTheme.color.destructive },
+  status: { color: agriTheme.color.forest, backgroundColor: agriTheme.color.highlight, borderRadius: agriTheme.control.radius, paddingHorizontal: 7, paddingVertical: 4, fontSize: 12 },
+  inventoryChip: { minHeight: 36, justifyContent: 'center', borderRadius: 18, borderWidth: 1, borderColor: agriTheme.color.sellerBorder, backgroundColor: agriTheme.color.surface, paddingHorizontal: 12 },
+  inventoryChipSelected: { borderColor: agriTheme.color.primary, backgroundColor: agriTheme.color.highlight },
+  inventoryChipText: { color: agriTheme.color.muted, fontSize: 12, fontWeight: '600' },
+  inventoryChipTextSelected: { color: agriTheme.color.forest },
+  stockLowStatus: { color: '#92400e', backgroundColor: '#fef3c7', borderRadius: agriTheme.control.radius, paddingHorizontal: 7, paddingVertical: 4, fontSize: 12, fontWeight: '700' },
+  stockOutStatus: { color: agriTheme.color.destructive, backgroundColor: '#fef2f2', borderRadius: agriTheme.control.radius, paddingHorizontal: 7, paddingVertical: 4, fontSize: 12, fontWeight: '700' },
+  shopCard: { backgroundColor: agriTheme.color.forest, padding: 16, borderRadius: 16, gap: 7 },
+  storefrontDescription: { minHeight: 90, textAlignVertical: 'top' },
+  storefrontPreview: { width: '100%', height: 120, borderRadius: 12, backgroundColor: '#eef8ed' },
+  shopName: { color: agriTheme.color.onPrimary, fontWeight: '800', fontSize: 22 },
+  shopText: { color: agriTheme.color.onForest, lineHeight: 20 },
   statGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 },
   stat: { width: '48%' },
-  nav: { flexDirection: 'row', gap: 6, paddingHorizontal: 9, paddingVertical: 9, backgroundColor: '#fff',
-    paddingBottom: 20, borderTopWidth: 1, borderTopColor: '#e5ebe3' },
-  navTab: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 45, gap: 3, borderRadius: 9 },
-  selected: { backgroundColor: '#fef3c7' },
+  nav: { flexDirection: 'row', gap: 6, paddingHorizontal: 9, paddingVertical: 9, backgroundColor: agriTheme.color.surface,
+    paddingBottom: 20, borderTopWidth: 1, borderTopColor: agriTheme.color.sellerBorder },
+  navTab: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: agriTheme.control.minHeight + 4, gap: 3, borderRadius: 9 },
+  selected: { backgroundColor: agriTheme.color.highlight },
   icon: { width: 21, height: 21 },
-  navText: { color: '#14532d', fontSize: 12, fontWeight: '700' },
+  navText: { color: agriTheme.color.forest, fontSize: 12, fontWeight: '700', textAlign: 'center' },
 });
 
 function escapePrintText(value: string) {

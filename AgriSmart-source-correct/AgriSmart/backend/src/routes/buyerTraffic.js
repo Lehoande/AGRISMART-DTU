@@ -4,12 +4,13 @@ const { auth, allowRoles, BUYER_ROLES } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
+const { publicFoodSafetyEligibility } = require('../lib/productFoodSafety');
 
 const targets = Object.freeze({
   products: { table: 'buyer_product_views', column: 'product_id',
-    source: 'SELECT id FROM products WHERE id = ? AND is_active = 1' },
+    source: `SELECT id FROM products p WHERE p.id = ? AND p.is_active = 1 AND ${publicFoodSafetyEligibility('p')}` },
   shops: { table: 'buyer_shop_views', column: 'seller_id',
-    source: "SELECT user_id FROM seller_profiles WHERE user_id = ? AND status = 'approved'" },
+    source: "SELECT sp.user_id FROM seller_profiles sp JOIN users u ON u.id=sp.user_id AND u.role='seller' AND u.is_active=1 WHERE sp.user_id = ? AND sp.status = 'approved'" },
 });
 
 router.post('/:kind/:id', auth(), allowRoles(...BUYER_ROLES), asyncHandler(async (req, res) => {

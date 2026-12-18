@@ -7,29 +7,188 @@ const { auth, allowRoles, requireApprovedSeller } = require('../middleware');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { positiveInt } = require('../lib/validate');
+const { writePrivateFile, deletePrivateFile } = require('../services/privateFileStore');
 const { configuredShops, isGhn, synchronizeGhn, serializeTracking } = require('../services/ghnTracking');
 const { shippingConfig } = require('../services/ghnShipping');
 const { settlementList } = require('../services/sellerSettlement');
 const { parseOptionalJpeg } = require('../lib/jpeg');
-const { parseCertificateDataUrl } = require('../lib/certificateFile');
-const { saveProductVideo, removeProductVideoFiles } = require('../lib/videoFile');
+const { parseCertificateDataUrl, parseCertificateBuffer, MAX_CERT_BYTES, ALLOWED_MIMES, matchesMagicBytes } = require('../lib/certificateFile');
+const { createDirectUpload, readDirectUpload, deleteDirectUpload } = require('../services/directUploads');
+const {
+  MAX_VIDEO_BYTES, ALLOWED_VIDEO_MIMES, saveProductVideo, removeProductVideoFiles,
+  validateVideoBuffer, pendingVideoObjectKey, videoObjectKey,
+} = require('../lib/videoFile');
+const { getStorageDriver, createStoredObjectUploadUrl, getStoredObject, headStoredObject, copyStoredObject, deleteStoredObject } = require('../services/objectStorage');
+const { notifyUser } = require('../services/notificationService');
+const { createOpeningBatch, allocateOrderItemToBatches } = require('../services/productBatchInventory');
+const { encryptSensitive, decryptSensitive, encryptBuffer, decryptBuffer } = require('../lib/sensitiveDocuments');
+const { parseSellerIdentityDocuments } = require('../lib/sellerIdentityDocuments');
 
 router.use(auth(), allowRoles('seller'));
 router.use((req, res, next) => {
-  const profileSetup = req.path === '/profile' || req.path.startsWith('/food-safety-certificate');
+  const profileSetup = req.path === '/profile' || req.path.startsWith('/profile/storefront') || req.path.startsWith('/food-safety-certificate');
   if (profileSetup || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
   return requireApprovedSeller(req, res, next);
 });
 router.use(require('./sellerGhn'));
 
+const PRODUCT_PHOTO_MAX_BYTES = 4 * 1024 * 1024;
+const PRODUCT_PHOTO_MIMES = new Set(['image/jpeg']);
+
+router.post('/product-photos/upload-url', asyncHandler(async (req, res) => {
+  const upload = await createDirectUpload({
+    purpose: 'product-photo-create', userId: Number(req.user.id), mimeType: String(req.body.mime_type || ''),
+    size: Number(req.body.size), maxBytes: PRODUCT_PHOTO_MAX_BYTES, allowedMimes: PRODUCT_PHOTO_MIMES,
+  });
+  res.json(upload);
+}));
+
 router.get('/products', asyncHandler(async (req, res) => {
   const [rows] = await pool.query(
     `SELECT p.*, c.name category_name, c.slug category_slug,
-       (SELECT COUNT(*) FROM product_photos ph WHERE ph.product_id = p.id) AS photo_count
+       (SELECT pc.status FROM product_food_safety_certificates pc WHERE pc.product_id = COALESCE(p.variant_parent_id, p.id) LIMIT 1) AS product_food_safety_status,
+       (SELECT COUNT(*) FROM product_photos ph WHERE ph.product_id = p.id) AS photo_count,
+       (SELECT COUNT(*) FROM product_batches b WHERE b.product_id = p.id AND b.status = 'pending' AND b.is_legacy = FALSE) AS pending_batch_count,
+       (SELECT COUNT(*) FROM product_batches b WHERE b.product_id = p.id AND b.status = 'approved' AND b.remaining_quantity > 0
+          AND b.expiry_date >= CURRENT_DATE AND b.expiry_date < DATE_ADD(CURRENT_DATE, INTERVAL 15 DAY)) AS expiring_batch_count
      FROM products p
      LEFT JOIN categories c ON c.id = p.category_id
      WHERE p.seller_id = ? ORDER BY p.created_at DESC`, [req.user.id]);
   res.json(rows);
+}));
+
+router.get('/batches', asyncHandler(async (req, res) => {
+  const [rows] = await pool.query(
+    `SELECT b.id, b.batch_code, b.product_id, p.name AS product_name, p.unit, p.image_url,
+            b.harvest_date, b.expiry_date, b.quality_standard, b.region, b.storage_condition, b.notes,
+            b.quantity, b.remaining_quantity, b.status, b.review_note, b.reviewed_at, b.created_at, b.is_legacy
+     FROM product_batches b JOIN products p ON p.id = b.product_id
+     WHERE p.seller_id = ? ORDER BY b.is_legacy, b.created_at DESC, b.id DESC LIMIT 500`, [req.user.id],
+  );
+  res.json(rows.map(row => ({ ...row, is_legacy: Boolean(row.is_legacy) })));
+}));
+
+router.post('/batches', asyncHandler(async (req, res) => {
+  const productId = positiveInt(req.body.product_id, 'product_id');
+  const quantity = positiveInt(req.body.quantity, 'quantity');
+  const harvestDate = typeof req.body.harvest_date === 'string' ? req.body.harvest_date.trim() : '';
+  const expiryDate = typeof req.body.expiry_date === 'string' && req.body.expiry_date.trim() ? req.body.expiry_date.trim() : null;
+  const isDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+  if (!isDate(harvestDate) || harvestDate > new Date().toISOString().slice(0, 10)) {
+    throw new AppError(400, 'Ngày thu hoạch phải là ngày hợp lệ, không nằm trong tương lai.');
+  }
+  if (expiryDate && (!isDate(expiryDate) || expiryDate < harvestDate)) {
+    throw new AppError(400, 'Hạn sử dụng phải hợp lệ và không trước ngày thu hoạch.');
+  }
+  const text = (value, max, label) => {
+    const result = typeof value === 'string' ? value.trim() : '';
+    if (result.length > max) throw new AppError(400, `${label} tối đa ${max} ký tự.`);
+    return result || null;
+  };
+  const qualityStandard = text(req.body.quality_standard, 160, 'Tiêu chuẩn chất lượng');
+  const region = text(req.body.region, 160, 'Vùng thu hoạch');
+  const storage = text(req.body.storage_condition, 255, 'Điều kiện bảo quản');
+  const notes = text(req.body.notes, 255, 'Ghi chú');
+  const [[product]] = await pool.query(
+    `SELECT p.id, p.harvest_date, p.storage_condition, p.region,
+       (SELECT c.status FROM product_food_safety_certificates c WHERE c.product_id = COALESCE(p.variant_parent_id, p.id) LIMIT 1) AS food_safety_status
+     FROM products p WHERE p.id = ? AND p.seller_id = ? AND p.is_active = 1`, [productId, req.user.id],
+  );
+  if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm đang hoạt động trong gian hàng của bạn.');
+  if (product.food_safety_status !== 'verified') throw new AppError(409, 'Sản phẩm cần được xác minh ATTP trước khi tạo lô để bán.');
+
+  const batchCode = `BATCH-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+  const [inserted] = await pool.query(
+    `INSERT INTO product_batches
+       (batch_code, product_id, harvest_date, expiry_date, quality_standard, region, storage_condition, notes,
+        created_by, quantity, remaining_quantity, status, is_legacy)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', FALSE)`,
+    [batchCode, productId, harvestDate, expiryDate, qualityStandard, region, storage, notes, req.user.id, quantity, quantity],
+  );
+  res.status(201).json({ id: inserted.insertId, batch_code: batchCode, product_id: productId, status: 'pending', quantity });
+}));
+
+router.get('/batches/:id/trace-label', asyncHandler(async (req, res) => {
+  const batchId = positiveInt(req.params.id, 'batch_id');
+  const [[batch]] = await pool.query(
+    `SELECT b.batch_code, b.status, p.name AS product_name
+     FROM product_batches b JOIN products p ON p.id = b.product_id
+     WHERE b.id = ? AND p.seller_id = ?`, [batchId, req.user.id],
+  );
+  if (!batch) throw new AppError(404, 'Không tìm thấy lô hàng trong gian hàng của bạn.');
+  if (batch.status !== 'approved') throw new AppError(409, 'Mã QR chỉ có sau khi lô được quản trị viên xác minh.');
+  res.json({
+    name: batch.product_name, code: batch.batch_code,
+    image: await QRCode.toDataURL(batch.batch_code, { width: 480, margin: 4 }),
+  });
+}));
+
+router.get('/products/:id/food-safety-certificate', asyncHandler(async (req, res) => {
+  const productId = positiveInt(req.params.id, 'product_id');
+  const [[certificate]] = await pool.query(
+    `SELECT id, product_id, seller_id, file_name, mime_type, file_size, status, review_note, reviewed_at, created_at, updated_at
+     FROM product_food_safety_certificates WHERE product_id = ? AND seller_id = ?`, [productId, req.user.id],
+  );
+  res.json(certificate || null);
+}));
+
+router.post('/products/:id/food-safety-certificate/upload-url', asyncHandler(async (req, res) => {
+  const productId = positiveInt(req.params.id, 'product_id');
+  const [[product]] = await pool.query('SELECT id FROM products WHERE id = ? AND seller_id = ?', [productId, req.user.id]);
+  if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm trong gian hàng của bạn.');
+  const upload = await createDirectUpload({
+    purpose: 'product-certificate', userId: Number(req.user.id), contextId: productId,
+    mimeType: String(req.body.mime_type || ''), size: Number(req.body.size),
+    maxBytes: MAX_CERT_BYTES, allowedMimes: new Set(Object.keys(ALLOWED_MIMES)),
+  });
+  res.json(upload);
+}));
+
+router.get('/products/:id/food-safety-certificate/file', asyncHandler(async (req, res) => {
+  const productId = positiveInt(req.params.id, 'product_id');
+  const [[certificate]] = await pool.query(
+    `SELECT file_name, mime_type, file_data FROM product_food_safety_certificates
+     WHERE product_id = ? AND seller_id = ?`, [productId, req.user.id],
+  );
+  if (!certificate) throw new AppError(404, 'Sản phẩm chưa có tệp minh chứng ATTP.');
+  res.type(certificate.mime_type).set('X-Content-Type-Options', 'nosniff')
+    .set('Cache-Control', 'private, no-store')
+    .set('Content-Disposition', `inline; filename="${encodeURIComponent(certificate.file_name)}"`)
+    .send(certificate.file_data);
+}));
+
+router.put('/products/:id/food-safety-certificate', asyncHandler(async (req, res) => {
+  const productId = positiveInt(req.params.id, 'product_id');
+  let parsed;
+  let pendingKey;
+  if (req.body.upload_id) {
+    const pending = await readDirectUpload({
+      purpose: 'product-certificate', userId: Number(req.user.id), contextId: productId,
+      uploadId: req.body.upload_id, mimeType: String(req.body.mime_type || ''),
+      expectedSize: Number(req.body.size), maxBytes: MAX_CERT_BYTES, allowedMimes: new Set(Object.keys(ALLOWED_MIMES)),
+      validate: buffer => matchesMagicBytes(String(req.body.mime_type || ''), buffer),
+    });
+    pendingKey = pending.key;
+    parsed = parseCertificateBuffer(pending.buffer, pending.mimeType, req.body.file_name);
+  } else {
+    parsed = parseCertificateDataUrl(req.body.file_data, req.body.file_name);
+  }
+  const [[product]] = await pool.query('SELECT id FROM products WHERE id = ? AND seller_id = ?', [productId, req.user.id]);
+  if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm trong gian hàng của bạn.');
+  await pool.query(
+    `INSERT INTO product_food_safety_certificates (product_id, seller_id, file_name, mime_type, file_size, file_data, status, review_note, reviewed_by, reviewed_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL)
+     ON DUPLICATE KEY UPDATE file_name = VALUES(file_name), mime_type = VALUES(mime_type),
+       file_size = VALUES(file_size), file_data = VALUES(file_data), status = 'pending',
+       review_note = NULL, reviewed_by = NULL, reviewed_at = NULL`,
+    [productId, req.user.id, parsed.fileName, parsed.mimeType, parsed.fileSize, parsed.buffer],
+  );
+  if (pendingKey) await deleteDirectUpload(pendingKey).catch(() => {});
+  const [[saved]] = await pool.query(
+    `SELECT id, product_id, seller_id, file_name, mime_type, file_size, status, review_note, reviewed_at, created_at, updated_at
+     FROM product_food_safety_certificates WHERE product_id = ? AND seller_id = ?`, [productId, req.user.id],
+  );
+  res.json(saved);
 }));
 
 function variantValues(body) {
@@ -74,6 +233,7 @@ router.post('/products/:id/variants', asyncHandler(async (req, res) => {
          seller_id, certification, region, harvest_date, storage_condition, id, ?
        FROM products WHERE id = ?`, [name, 'variant-' + key, price, unit, stock, 'AGR-' + key, label, id],
     );
+    await createOpeningBatch(conn, { productId: inserted.insertId, sellerId: req.user.id, stock });
     await conn.commit();
     res.status(201).json({ id: inserted.insertId });
   } catch (error) {
@@ -116,15 +276,28 @@ router.get('/orders', asyncHandler(async (req, res) => {
   );
   if (!orders.length) return res.json([]);
   const [items] = await pool.query(
-    `SELECT oi.order_id, oi.product_id, oi.product_name, oi.quantity, oi.unit_price
+    `SELECT oi.id AS order_item_id, oi.order_id, oi.product_id, oi.product_name, oi.quantity, oi.unit_price
      FROM order_items oi JOIN products p ON p.id = oi.product_id
      WHERE p.seller_id = ? AND oi.order_id IN (?) ORDER BY oi.id`,
     [sellerId, orders.map(order => order.id)],
   );
+  const [batchAllocations] = items.length ? await pool.query(
+    `SELECT ob.order_item_id, b.batch_code, ob.quantity
+     FROM order_item_batches ob JOIN product_batches b ON b.id = ob.batch_id
+     WHERE ob.order_item_id IN (?) ORDER BY b.expiry_date IS NULL, b.expiry_date, b.harvest_date, b.id`,
+    [items.map(item => item.order_item_id)],
+  ) : [[]];
+  const batchesByItem = new Map();
+  for (const allocation of batchAllocations) {
+    const group = batchesByItem.get(allocation.order_item_id) || [];
+    group.push({ batch_code: allocation.batch_code, quantity: allocation.quantity });
+    batchesByItem.set(allocation.order_item_id, group);
+  }
   const itemsByOrder = new Map();
   for (const item of items) {
     const group = itemsByOrder.get(item.order_id) || [];
-    group.push({ product_id: item.product_id, product_name: item.product_name, quantity: item.quantity, unit_price: item.unit_price });
+    group.push({ product_id: item.product_id, product_name: item.product_name, quantity: item.quantity, unit_price: item.unit_price,
+      batches: batchesByItem.get(item.order_item_id) || [] });
     itemsByOrder.set(item.order_id, group);
   }
   const ghnConnected = !!configuredShops()[sellerId];
@@ -200,6 +373,12 @@ router.post('/orders', asyncHandler(async (req, res) => {
       'INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity) VALUES ?',
       [lines.map(l => [orderId, l.product.id, l.product.name, l.product.price, l.quantity])],
     );
+    const [createdItems] = await conn.query(
+      'SELECT id, product_id, quantity FROM order_items WHERE order_id = ? ORDER BY id', [orderId],
+    );
+    for (const item of createdItems) {
+      await allocateOrderItemToBatches(conn, item.id, item.product_id, item.quantity);
+    }
     await conn.query(
       'INSERT INTO inventory_logs (product_id, change_qty, stock_after, reason, user_id) VALUES ?',
       [lines.map(l => [l.product.id, -l.quantity, l.product.stock - l.quantity, `Đơn bán thủ công #${orderId}`, sellerId])],
@@ -219,34 +398,142 @@ router.post('/orders', asyncHandler(async (req, res) => {
   }
 }));
 
+router.post('/products/:id/photos/upload-url', asyncHandler(async (req, res) => {
+  const productId = positiveInt(req.params.id, 'product_id');
+  const [[product]] = await pool.query('SELECT id FROM products WHERE id = ? AND seller_id = ?', [productId, req.user.id]);
+  if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm.');
+  const upload = await createDirectUpload({
+    purpose: 'product-photo', userId: Number(req.user.id), contextId: productId,
+    mimeType: String(req.body.mime_type || ''), size: Number(req.body.size),
+    maxBytes: PRODUCT_PHOTO_MAX_BYTES, allowedMimes: PRODUCT_PHOTO_MIMES,
+  });
+  res.json(upload);
+}));
+
 router.put('/products/:id/photos', asyncHandler(async (req, res) => {
   const productId = positiveInt(req.params.id, 'product_id');
   const images = req.body.images;
   if (!Array.isArray(images) || !images.length || images.length > 5) throw new AppError(400, 'Chọn từ 1 đến 5 ảnh.');
-  const photos = images.map(image => {
-    const parsed = parseOptionalJpeg(image);
-    if (!parsed) throw new AppError(400, 'Ảnh không hợp lệ.');
-    return Buffer.from(parsed.data, 'base64');
-  });
+  const declaredTotal = images.reduce((sum, image) => sum + (Number(image?.size) || 0), 0);
+  if (declaredTotal > 8 * 1024 * 1024) {
+    throw new AppError(413, 'Tổng dung lượng ảnh tối đa 8 MB.');
+  }
+  const [[ownedProduct]] = await pool.query('SELECT id FROM products WHERE id = ? AND seller_id = ?', [productId, req.user.id]);
+  if (!ownedProduct) throw new AppError(404, 'Không tìm thấy sản phẩm.');
+  const photos = []; const pendingKeys = [];
+  try {
+    for (const image of images) {
+      if (image?.upload_id) {
+        const pending = await readDirectUpload({
+          purpose: 'product-photo', userId: Number(req.user.id), contextId: productId,
+          uploadId: image.upload_id, mimeType: image.mimeType, expectedSize: Number(image.size),
+          maxBytes: PRODUCT_PHOTO_MAX_BYTES, allowedMimes: PRODUCT_PHOTO_MIMES,
+          validate: buffer => buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff,
+        });
+        photos.push(pending.buffer); pendingKeys.push(pending.key);
+      } else {
+        const parsed = parseOptionalJpeg(image);
+        if (!parsed) throw new AppError(400, 'Ảnh không hợp lệ.');
+        photos.push(Buffer.from(parsed.data, 'base64'));
+      }
+    }
+  } catch (error) {
+    await Promise.all(pendingKeys.map(key => deleteDirectUpload(key).catch(() => {})));
+    throw error;
+  }
   if (photos.reduce((sum, bytes) => sum + bytes.length, 0) > 8 * 1024 * 1024) {
+    await Promise.all(pendingKeys.map(key => deleteDirectUpload(key).catch(() => {})));
     throw new AppError(413, 'Tổng dung lượng ảnh tối đa 8 MB.');
   }
   const conn = await pool.getConnection();
+  const storedKeys = [];
+  let oldKeys = [];
   try {
+    for (const photo of photos) storedKeys.push(await writePrivateFile(photo));
     await conn.beginTransaction();
     const [[product]] = await conn.query('SELECT id FROM products WHERE id = ? AND seller_id = ? FOR UPDATE', [productId, req.user.id]);
     if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm.');
+    const [oldPhotos] = await conn.query('SELECT storage_key FROM product_photos WHERE product_id = ?', [productId]);
+    oldKeys = oldPhotos.map(photo => photo.storage_key).filter(Boolean);
     await conn.query('DELETE FROM product_photos WHERE product_id = ?', [productId]);
-    await conn.query('INSERT INTO product_photos(product_id, position, jpeg) VALUES ?',
-      [photos.map((bytes, index) => [productId, index + 1, bytes])]);
+    await conn.query('INSERT INTO product_photos(product_id, position, jpeg, storage_key) VALUES ?',
+      [storedKeys.map((key, index) => [productId, index + 1, null, key])]);
     await conn.commit();
+    await Promise.all(pendingKeys.map(key => deleteDirectUpload(key).catch(() => {})));
+    await Promise.all(oldKeys.map(key => deletePrivateFile(key).catch(() => {})));
     res.json({ photo_count: photos.length });
   } catch (error) {
     await conn.rollback();
+    await Promise.all(storedKeys.map(key => deletePrivateFile(key).catch(() => {})));
+    await Promise.all(pendingKeys.map(key => deleteDirectUpload(key).catch(() => {})));
     throw error;
   } finally {
     conn.release();
   }
+}));
+
+router.post('/products/:id/video/upload-url', asyncHandler(async (req, res) => {
+  const productId = positiveInt(req.params.id, 'product_id');
+  const [[product]] = await pool.query('SELECT id FROM products WHERE id = ? AND seller_id = ?', [productId, req.user.id]);
+  if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm.');
+  const mimeType = String(req.body.mime_type || '');
+  const size = Number(req.body.size);
+  if (!Object.hasOwn(ALLOWED_VIDEO_MIMES, mimeType)) {
+    throw new AppError(400, 'Định dạng video không hợp lệ. Chỉ chấp nhận MP4, WebM hoặc MOV.');
+  }
+  if (!Number.isSafeInteger(size) || size < 12 || size > MAX_VIDEO_BYTES) {
+    throw new AppError(size > MAX_VIDEO_BYTES ? 413 : 400, 'Dung lượng video tối đa là 15 MB.');
+  }
+  if (getStorageDriver() !== 's3') return res.json({ direct_upload: false });
+  const uploadId = randomUUID();
+  const objectKey = pendingVideoObjectKey(productId, uploadId, mimeType);
+  const uploadUrl = await createStoredObjectUploadUrl(objectKey, mimeType, 300);
+  res.json({ direct_upload: true, upload_url: uploadUrl, upload_id: uploadId, mime_type: mimeType, expires_in: 300 });
+}));
+
+router.post('/products/:id/video/confirm', asyncHandler(async (req, res) => {
+  const productId = positiveInt(req.params.id, 'product_id');
+  const [[product]] = await pool.query('SELECT id FROM products WHERE id = ? AND seller_id = ?', [productId, req.user.id]);
+  if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm.');
+  const mimeType = String(req.body.mime_type || '');
+  const uploadId = String(req.body.upload_id || '');
+  const pendingKey = pendingVideoObjectKey(productId, uploadId, mimeType);
+  let metadata;
+  try { metadata = await headStoredObject(pendingKey); }
+  catch (error) {
+    if (error?.$metadata?.httpStatusCode === 404 || error?.name === 'NoSuchKey' || error?.name === 'NotFound') {
+      throw new AppError(400, 'Chưa tải video lên hoặc phiên tải đã hết hạn. Hãy thử tải lại.');
+    }
+    throw error;
+  }
+  if (metadata.size < 12) {
+    await deleteStoredObject(pendingKey).catch(() => {});
+    throw new AppError(400, 'Tệp video trống hoặc không hợp lệ.');
+  }
+  if (metadata.size > MAX_VIDEO_BYTES) {
+    await deleteStoredObject(pendingKey).catch(() => {});
+    throw new AppError(413, 'Dung lượng video tối đa là 15 MB.');
+  }
+  const object = await getStoredObject(pendingKey);
+  let validated;
+  try {
+    validated = validateVideoBuffer(mimeType, object.buffer);
+  } catch (error) {
+    await deleteStoredObject(pendingKey).catch(() => {});
+    throw error;
+  }
+  const finalKey = videoObjectKey(productId, validated.ext);
+  await copyStoredObject(pendingKey, finalKey, mimeType);
+  const videoUrl = `/api/products/${productId}/video`;
+  try {
+    await pool.query('UPDATE products SET video_url = ? WHERE id = ? AND seller_id = ?', [videoUrl, productId, req.user.id]);
+    await Promise.all(Object.values(ALLOWED_VIDEO_MIMES)
+      .filter(ext => ext !== validated.ext)
+      .map(ext => deleteStoredObject(videoObjectKey(productId, ext))));
+  } finally {
+    await deleteStoredObject(pendingKey).catch(() => {});
+  }
+  res.json({ video_url: videoUrl, mime_type: mimeType, size: object.size });
 }));
 
 const readProductVideo = raw({ type: 'video/mp4', limit: '10mb' });
@@ -363,12 +650,15 @@ router.get('/sales-report', asyncHandler(async (req, res) => {
   if (![7, 30, 90].includes(days)) throw new AppError(400, 'Khoảng thời gian không hợp lệ.');
   const [rows] = await pool.query(
     `SELECT DATE_FORMAT(o.created_at, '%Y-%m-%d') AS day, COUNT(DISTINCT o.id) AS orders,
-       SUM(oi.quantity) AS units, SUM(oi.unit_price * oi.quantity) AS subtotal,
+       SUM(CASE WHEN o.status = 'completed' AND o.payment_status = 'paid' THEN oi.quantity ELSE 0 END) AS units,
+       SUM(CASE WHEN o.status = 'completed' AND o.payment_status = 'paid' THEN GREATEST(oi.unit_price * oi.quantity - COALESCE(rf.amount,0),0) ELSE 0 END) AS subtotal,
+       SUM(CASE WHEN o.status IN ('confirmed','shipping','completed') THEN oi.unit_price * oi.quantity ELSE 0 END) AS pipeline_subtotal,
        SUM(CASE WHEN o.status = 'completed' AND o.payment_status = 'paid' AND o.payment_method <> 'cod'
-                THEN oi.unit_price * oi.quantity ELSE 0 END) AS completed_paid_subtotal,
+                THEN GREATEST(oi.unit_price * oi.quantity - COALESCE(rf.amount,0),0) ELSE 0 END) AS completed_paid_subtotal,
        SUM(CASE WHEN o.status = 'completed' AND o.payment_method = 'cod' AND o.payment_status = 'paid'
-                THEN oi.unit_price * oi.quantity ELSE 0 END) AS completed_paid_cod_subtotal
+                THEN GREATEST(oi.unit_price * oi.quantity - COALESCE(rf.amount,0),0) ELSE 0 END) AS completed_paid_cod_subtotal
      FROM orders o JOIN order_items oi ON oi.order_id = o.id JOIN products p ON p.id = oi.product_id
+     LEFT JOIN order_item_refunds rf ON rf.order_id=o.id AND rf.product_id=oi.product_id
      WHERE p.seller_id = ? AND o.status IN ('confirmed','shipping','completed')
      AND o.created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
      GROUP BY day ORDER BY day DESC`, [req.user.id, days - 1],
@@ -449,11 +739,12 @@ router.get('/revenue-analytics', asyncHandler(async (req, res) => {
     `SELECT ${groupExpr} AS label,
             COUNT(DISTINCT o.id) AS orders,
             COALESCE(SUM(oi.quantity), 0) AS units_sold,
-            COALESCE(SUM(oi.unit_price * oi.quantity), 0) AS revenue
+            COALESCE(SUM(GREATEST(oi.unit_price * oi.quantity - COALESCE(rf.amount,0),0)), 0) AS revenue
      FROM orders o
      JOIN order_items oi ON oi.order_id = o.id
      JOIN products p ON p.id = oi.product_id
-     WHERE p.seller_id = ? AND o.status IN ('confirmed','shipping','completed') ${dateFilter}
+     LEFT JOIN order_item_refunds rf ON rf.order_id=o.id AND rf.product_id=oi.product_id
+     WHERE p.seller_id = ? AND o.status = 'completed' AND o.payment_status = 'paid' ${dateFilter}
      GROUP BY label
      ORDER BY label ASC`,
     [sellerId],
@@ -462,11 +753,12 @@ router.get('/revenue-analytics', asyncHandler(async (req, res) => {
   const [[totals]] = await pool.query(
     `SELECT COUNT(DISTINCT o.id) AS orders,
             COALESCE(SUM(oi.quantity), 0) AS units_sold,
-            COALESCE(SUM(oi.unit_price * oi.quantity), 0) AS revenue
+            COALESCE(SUM(GREATEST(oi.unit_price * oi.quantity - COALESCE(rf.amount,0),0)), 0) AS revenue
      FROM orders o
      JOIN order_items oi ON oi.order_id = o.id
      JOIN products p ON p.id = oi.product_id
-     WHERE p.seller_id = ? AND o.status IN ('confirmed','shipping','completed')`,
+     LEFT JOIN order_item_refunds rf ON rf.order_id=o.id AND rf.product_id=oi.product_id
+     WHERE p.seller_id = ? AND o.status = 'completed' AND o.payment_status = 'paid'`,
     [sellerId],
   );
 
@@ -604,7 +896,7 @@ router.put('/complaints/:id/response', asyncHandler(async (req, res) => {
   try {
     await conn.beginTransaction();
     const [[complaint]] = await conn.query(
-      `SELECT c.status FROM complaints c WHERE c.id = ? AND ${complaintOwned} FOR UPDATE`, [id, req.user.id],
+      `SELECT c.status, c.user_id, c.order_id FROM complaints c WHERE c.id = ? AND ${complaintOwned} FOR UPDATE`, [id, req.user.id],
     );
     if (!complaint) throw new AppError(404, 'Không tìm thấy yêu cầu hỗ trợ của gian hàng.');
     if (!['submitted', 'investigating', 'undetermined'].includes(complaint.status)) {
@@ -612,6 +904,10 @@ router.put('/complaints/:id/response', asyncHandler(async (req, res) => {
     }
     await conn.query(`INSERT INTO seller_complaint_responses(complaint_id, seller_id, response) VALUES (?, ?, ?)
       ON DUPLICATE KEY UPDATE response = VALUES(response)`, [id, req.user.id, response]);
+    await conn.query('INSERT INTO complaint_messages (complaint_id, sender_id, body, internal_only) VALUES (?,?,?,FALSE)', [id, req.user.id, response]);
+    await conn.query(`INSERT INTO complaint_timeline_events (complaint_id, actor_id, event_type, note)
+      VALUES (?, ?, 'seller_response', ?)`, [id, req.user.id, response.slice(0, 1000)]);
+    await notifyUser(conn, complaint.user_id, { type: 'complaint_update', title: 'Gian hàng đã phản hồi khiếu nại', message: `Đơn #${complaint.order_id} có phản hồi mới từ người bán.`, orderId: complaint.order_id });
     await conn.commit();
     res.json({ message: 'Đã gửi phản hồi.' });
   } catch (error) {
@@ -625,15 +921,33 @@ router.put('/complaints/:id/response', asyncHandler(async (req, res) => {
 router.get('/summary', asyncHandler(async (req, res) => {
   const [[products]] = await pool.query('SELECT COUNT(CASE WHEN p.variant_parent_id IS NULL THEN 1 END) products, COALESCE(SUM(p.stock),0) inventory_units FROM products p WHERE p.seller_id = ? AND p.is_active = 1 AND (p.variant_parent_id IS NULL OR EXISTS (SELECT 1 FROM products base WHERE base.id = p.variant_parent_id AND base.is_active = 1))', [req.user.id]);
   const [[sales]] = await pool.query(
-    `SELECT COUNT(DISTINCT o.id) orders, COALESCE(SUM(oi.unit_price * oi.quantity),0) revenue,
-            COALESCE(SUM(oi.quantity),0) units_sold
+    `SELECT COUNT(DISTINCT o.id) orders,
+            COUNT(DISTINCT CASE WHEN o.status='completed' AND o.payment_status='paid' THEN o.id END) completed_paid_orders,
+            COUNT(DISTINCT CASE WHEN o.status='pending' THEN o.id END) pending_orders,
+            COUNT(DISTINCT CASE WHEN o.status IN ('confirmed','shipping') THEN o.id END) processing_orders,
+            COUNT(DISTINCT CASE WHEN o.status='cancelled' THEN o.id END) cancelled_orders,
+            COALESCE(SUM(CASE WHEN o.status='completed' AND o.payment_status='paid' THEN GREATEST(oi.unit_price * oi.quantity - COALESCE(rf.amount,0),0) ELSE 0 END),0) revenue,
+            COALESCE(SUM(CASE WHEN o.status='completed' AND o.payment_status='paid' THEN oi.quantity ELSE 0 END),0) units_sold
      FROM orders o JOIN order_items oi ON oi.order_id = o.id JOIN products p ON p.id = oi.product_id
-     WHERE p.seller_id = ? AND o.status IN ('confirmed','shipping','completed')`, [req.user.id]);
+     LEFT JOIN order_item_refunds rf ON rf.order_id=o.id AND rf.product_id=oi.product_id
+     WHERE p.seller_id = ?`, [req.user.id]);
   const [[visits]] = await pool.query(
     'SELECT COUNT(*) AS total_visits FROM store_visits WHERE seller_id = ?',
     [req.user.id],
   );
-  const [[profile]] = await pool.query('SELECT farm_name, farm_address, status, review_note, citizen_id, citizen_card_date, id_card_front_url, id_card_back_url, bank_account_name, bank_name, bank_account_no, tax_id FROM seller_profiles WHERE user_id = ?', [req.user.id]);
+  const [[views]] = await pool.query(
+    'SELECT COUNT(*) AS total_views FROM buyer_product_views v JOIN products p ON p.id=v.product_id WHERE p.seller_id = ?',
+    [req.user.id],
+  );
+  const [[reviewStats]] = await pool.query(
+    'SELECT COUNT(*) AS review_count, COALESCE(AVG(rating),0) AS average_rating FROM reviews r JOIN products p ON p.id=r.product_id WHERE p.seller_id = ?',
+    [req.user.id],
+  );
+  const [[complaintStats]] = await pool.query(
+    `SELECT COUNT(DISTINCT c.id) AS complaint_count FROM complaints c
+     JOIN order_items oi ON oi.order_id=c.order_id JOIN products p ON p.id=oi.product_id WHERE p.seller_id=?`, [req.user.id],
+  );
+  const [[profile]] = await pool.query('SELECT farm_name, farm_address, description, logo_url, cover_image_url, created_at, status, review_note, citizen_id, citizen_card_date, id_card_front_url, id_card_back_url, bank_account_name, bank_name, bank_account_no, tax_id FROM seller_profiles WHERE user_id = ?', [req.user.id]);
   const [[tasks]] = await pool.query(
     `SELECT COUNT(DISTINCT CASE WHEN o.status = 'pending' THEN o.id END) pending_orders,
             COUNT(DISTINCT CASE WHEN o.status = 'confirmed' AND sh.packed_at IS NULL THEN o.id END) unpacked_orders
@@ -647,7 +961,13 @@ router.get('/summary', asyncHandler(async (req, res) => {
        (SELECT COUNT(*) FROM buyer_saved_products b JOIN products p ON p.id = b.product_id
         WHERE p.seller_id = ? AND p.is_active = 1) AS saved_product_count`, [req.user.id, req.user.id],
   );
-  res.json({ ...products, ...sales, total_visits: Number(visits?.total_visits || 0), ...tasks, ...interest, seller: profile || null });
+  res.set('Cache-Control', 'private, no-store').json({ ...products, ...sales, total_visits: Number(visits?.total_visits || 0), total_views: Number(views?.total_views || 0),
+    review_count: Number(reviewStats?.review_count || 0), average_rating: Number(reviewStats?.average_rating || 0),
+    complaint_count: Number(complaintStats?.complaint_count || 0), ...tasks, ...interest,
+    seller: profile ? { ...profile, citizen_id: decryptSensitive(profile.citizen_id),
+      id_card_front_url: decryptSensitive(profile.id_card_front_url), id_card_back_url: decryptSensitive(profile.id_card_back_url),
+      bank_account_name: decryptSensitive(profile.bank_account_name), bank_name: decryptSensitive(profile.bank_name),
+      bank_account_no: decryptSensitive(profile.bank_account_no), tax_id: decryptSensitive(profile.tax_id) } : null });
 }));
 
 // Private seller dashboard data. Price comparisons are anonymized aggregates of
@@ -678,11 +998,40 @@ router.get('/reviews', asyncHandler(async (req, res) => {
   res.json(rows);
 }));
 
+function optionalHttpsUrl(value, label) {
+  const trimmed = value == null ? '' : String(value).trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 1000) throw new AppError(400, `${label} không được dài quá 1000 ký tự.`);
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('invalid');
+    return url.href;
+  } catch {
+    throw new AppError(400, `${label} phải là liên kết HTTPS hợp lệ.`);
+  }
+}
+
+router.patch('/profile/storefront', asyncHandler(async (req, res) => {
+  const description = req.body.description == null ? '' : String(req.body.description).trim();
+  if (description.length > 1000) throw new AppError(400, 'Mô tả gian hàng tối đa 1000 ký tự.');
+  const logoUrl = optionalHttpsUrl(req.body.logo_url, 'Logo');
+  const coverImageUrl = optionalHttpsUrl(req.body.cover_image_url, 'Ảnh bìa');
+  const [result] = await pool.query(
+    'UPDATE seller_profiles SET description = ?, logo_url = ?, cover_image_url = ? WHERE user_id = ?',
+    [description || null, logoUrl, coverImageUrl, req.user.id],
+  );
+  if (!result.affectedRows) throw new AppError(404, 'Không tìm thấy hồ sơ gian hàng.');
+  const [[storefront]] = await pool.query(
+    'SELECT farm_name, farm_address, description, logo_url, cover_image_url, created_at FROM seller_profiles WHERE user_id = ?',
+    [req.user.id],
+  );
+  res.json({ message: 'Đã cập nhật hồ sơ công khai gian hàng.', storefront });
+}));
+
 router.patch('/profile', asyncHandler(async (req, res) => {
-  const citizenId = req.body.citizen_id ? String(req.body.citizen_id).trim() : null;
-  const citizenCardDate = req.body.citizen_card_date ? String(req.body.citizen_card_date).trim() : null;
-  const idCardFrontUrl = req.body.id_card_front_url ? String(req.body.id_card_front_url).trim() : null;
-  const idCardBackUrl = req.body.id_card_back_url ? String(req.body.id_card_back_url).trim() : null;
+  const identityChanged = ['citizen_id', 'citizen_card_date', 'id_card_front_url', 'id_card_back_url']
+    .some(field => req.body[field] != null);
+  const identity = identityChanged ? parseSellerIdentityDocuments(req.body) : null;
   const farmName = req.body.farm_name ? String(req.body.farm_name).trim() : null;
   const farmAddress = req.body.farm_address ? String(req.body.farm_address).trim() : null;
 
@@ -692,10 +1041,6 @@ router.patch('/profile', asyncHandler(async (req, res) => {
   if (farmAddress && (farmAddress.length < 5 || farmAddress.length > 500)) {
     throw new AppError(400, 'Địa chỉ nông trại cần từ 5 đến 500 ký tự');
   }
-  if (citizenId && !/^\d{12}$/.test(citizenId)) {
-    throw new AppError(400, 'Số Căn cước công dân phải gồm đúng 12 chữ số');
-  }
-
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -715,7 +1060,9 @@ router.patch('/profile', asyncHandler(async (req, res) => {
            reviewed_by = NULL,
            review_note = NULL
        WHERE user_id = ?`,
-      [farmName, farmAddress, citizenId, citizenCardDate, idCardFrontUrl, idCardBackUrl, req.user.id]
+      [farmName, farmAddress, identity ? encryptSensitive(identity.citizenId) : null,
+        identity?.citizenCardDate || null, identity ? encryptSensitive(identity.idCardFrontUrl) : null,
+        identity ? encryptSensitive(identity.idCardBackUrl) : null, req.user.id]
     );
 
     await conn.query(
@@ -729,7 +1076,10 @@ router.patch('/profile', asyncHandler(async (req, res) => {
       'SELECT farm_name, farm_address, status, review_note, citizen_id, citizen_card_date, id_card_front_url, id_card_back_url FROM seller_profiles WHERE user_id = ?',
       [req.user.id]
     );
-    res.json({ message: 'Đã gửi lại hồ sơ thành công', profile: updated });
+    res.set('Cache-Control', 'private, no-store').json({ message: 'Đã gửi lại hồ sơ thành công', profile: {
+      ...updated, citizen_id: decryptSensitive(updated.citizen_id),
+      id_card_front_url: decryptSensitive(updated.id_card_front_url), id_card_back_url: decryptSensitive(updated.id_card_back_url),
+    } });
   } catch (err) {
     await conn.rollback();
     throw err;
@@ -740,7 +1090,8 @@ router.patch('/profile', asyncHandler(async (req, res) => {
 
 router.get('/food-safety-certificate', asyncHandler(async (req, res) => {
   const [[cert]] = await pool.query(
-    `SELECT id, seller_id, file_name, mime_type, file_size, status, review_note, reviewed_at, created_at, updated_at
+    `SELECT id, seller_id, file_name, mime_type, file_size, document_kind, certificate_number, issued_by, issued_at,
+            expires_at, exemption_basis, status, review_note, reviewed_at, created_at, updated_at
      FROM seller_food_safety_certificates
      WHERE seller_id = ?`,
     [req.user.id],
@@ -761,27 +1112,76 @@ router.get('/food-safety-certificate/file', asyncHandler(async (req, res) => {
     .set('X-Content-Type-Options', 'nosniff')
     .set('Cache-Control', 'private, no-store')
     .set('Content-Disposition', `inline; filename="${encodeURIComponent(cert.file_name)}"`)
-    .send(cert.file_data);
+    .send(decryptBuffer(cert.file_data));
+}));
+
+router.post('/food-safety-certificate/upload-url', asyncHandler(async (req, res) => {
+  const upload = await createDirectUpload({
+    purpose: 'store-certificate', userId: Number(req.user.id),
+    mimeType: String(req.body.mime_type || ''), size: Number(req.body.size),
+    maxBytes: MAX_CERT_BYTES, allowedMimes: new Set(Object.keys(ALLOWED_MIMES)),
+  });
+  res.json(upload);
 }));
 
 router.put('/food-safety-certificate', asyncHandler(async (req, res) => {
-  const parsed = parseCertificateDataUrl(req.body.file_data, req.body.file_name);
+  let parsed;
+  let pendingKey;
+  if (req.body.upload_id) {
+    const pending = await readDirectUpload({
+      purpose: 'store-certificate', userId: Number(req.user.id), uploadId: req.body.upload_id,
+      mimeType: String(req.body.mime_type || ''), expectedSize: Number(req.body.size),
+      maxBytes: MAX_CERT_BYTES, allowedMimes: new Set(Object.keys(ALLOWED_MIMES)),
+      validate: buffer => matchesMagicBytes(String(req.body.mime_type || ''), buffer),
+    });
+    pendingKey = pending.key;
+    parsed = parseCertificateBuffer(pending.buffer, pending.mimeType, req.body.file_name);
+  } else {
+    parsed = parseCertificateDataUrl(req.body.file_data, req.body.file_name);
+  }
+  const documentKind = req.body.document_kind === 'exemption' ? 'exemption' : 'certificate';
+  const certificateNumber = typeof req.body.certificate_number === 'string' ? req.body.certificate_number.trim() : '';
+  const issuedBy = typeof req.body.issued_by === 'string' ? req.body.issued_by.trim() : '';
+  const issuedAt = typeof req.body.issued_at === 'string' ? req.body.issued_at.trim() : '';
+  const expiresAt = typeof req.body.expires_at === 'string' ? req.body.expires_at.trim() : '';
+  const exemptionBasis = typeof req.body.exemption_basis === 'string' ? req.body.exemption_basis.trim() : '';
+  const validDate = value => !value || (/^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value);
+  if (documentKind === 'certificate' && (certificateNumber.length < 2 || certificateNumber.length > 120 || issuedBy.length < 2 || issuedBy.length > 180 || !validDate(issuedAt) || !issuedAt || !validDate(expiresAt) || (expiresAt && expiresAt < issuedAt))) {
+    throw new AppError(400, 'Nhập số giấy chứng nhận, cơ quan cấp, ngày cấp hợp lệ và ngày hết hạn nếu có.');
+  }
+  if (documentKind === 'exemption' && (exemptionBasis.length < 10 || exemptionBasis.length > 1000)) {
+    throw new AppError(400, 'Nêu căn cứ miễn giấy chứng nhận từ 10 đến 1000 ký tự và tải lên tài liệu chứng minh.');
+  }
   await pool.query(
-    `INSERT INTO seller_food_safety_certificates (seller_id, file_name, mime_type, file_size, file_data, status, review_note, reviewed_by, reviewed_at)
-     VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL)
+    `INSERT INTO seller_food_safety_certificates (seller_id, file_name, mime_type, file_size, file_data, document_kind,
+       certificate_number, issued_by, issued_at, expires_at, exemption_basis, status, review_note, reviewed_by, reviewed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL)
      ON DUPLICATE KEY UPDATE
        file_name = VALUES(file_name),
        mime_type = VALUES(mime_type),
        file_size = VALUES(file_size),
        file_data = VALUES(file_data),
+       document_kind = VALUES(document_kind),
+       certificate_number = VALUES(certificate_number),
+       issued_by = VALUES(issued_by),
+       issued_at = VALUES(issued_at),
+       expires_at = VALUES(expires_at),
+       exemption_basis = VALUES(exemption_basis),
        status = 'pending',
        review_note = NULL,
        reviewed_by = NULL,
        reviewed_at = NULL`,
-    [req.user.id, parsed.fileName, parsed.mimeType, parsed.fileSize, parsed.buffer],
+    [req.user.id, parsed.fileName, parsed.mimeType, parsed.fileSize, encryptBuffer(parsed.buffer), documentKind,
+      documentKind === 'certificate' ? certificateNumber : null,
+      documentKind === 'certificate' ? issuedBy : null,
+      documentKind === 'certificate' ? issuedAt : null,
+      documentKind === 'certificate' && expiresAt ? expiresAt : null,
+      documentKind === 'exemption' ? exemptionBasis : null],
   );
+  if (pendingKey) await deleteDirectUpload(pendingKey).catch(() => {});
   const [[saved]] = await pool.query(
-    `SELECT id, seller_id, file_name, mime_type, file_size, status, review_note, reviewed_at, created_at, updated_at
+    `SELECT id, seller_id, file_name, mime_type, file_size, document_kind, certificate_number, issued_by, issued_at,
+            expires_at, exemption_basis, status, review_note, reviewed_at, created_at, updated_at
      FROM seller_food_safety_certificates WHERE seller_id = ?`,
     [req.user.id],
   );

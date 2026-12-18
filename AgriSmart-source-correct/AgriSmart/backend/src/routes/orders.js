@@ -96,10 +96,26 @@ router.get('/', asyncHandler(async (req, res) => {
   if (orders.length) {
     const ids = orders.map(order => order.id);
     const [items] = await pool.query(
-      `SELECT oi.order_id, oi.product_id, oi.product_name, oi.unit_price, oi.quantity, p.image_url
-       FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id IN (?)
+      `SELECT oi.id AS order_item_id, oi.order_id, oi.product_id, oi.product_name, oi.unit_price, oi.quantity, p.image_url,
+              p.seller_id, sp.farm_name AS seller_name
+       FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id
+       LEFT JOIN seller_profiles sp ON sp.user_id = p.seller_id WHERE oi.order_id IN (?)
        ${sellerView ? 'AND p.seller_id = ?' : ''}`, sellerView ? [ids, req.user.id] : [ids]);
-    for (const order of orders) order.items = items.filter(item => item.order_id === order.id).map(({ order_id, ...item }) => item);
+    const [allocations] = items.length ? await pool.query(
+      `SELECT ob.order_item_id, b.batch_code, b.harvest_date, b.expiry_date, ob.quantity
+       FROM order_item_batches ob JOIN product_batches b ON b.id = ob.batch_id
+       WHERE ob.order_item_id IN (?) ORDER BY b.expiry_date IS NULL, b.expiry_date, b.harvest_date, b.id`,
+      [items.map(item => item.order_item_id)],
+    ) : [[]];
+    const batchesByItem = new Map();
+    for (const allocation of allocations) {
+      const group = batchesByItem.get(allocation.order_item_id) || [];
+      group.push({ batch_code: allocation.batch_code, harvest_date: allocation.harvest_date, expiry_date: allocation.expiry_date, quantity: allocation.quantity });
+      batchesByItem.set(allocation.order_item_id, group);
+    }
+    for (const order of orders) order.items = items.filter(item => item.order_id === order.id).map(({ order_id, order_item_id, ...item }) => ({
+      ...item, batches: batchesByItem.get(order_item_id) || [],
+    }));
   }
   res.json(sellerView ? orders.map(sellerOrderSummary) : orders);
 }));
@@ -185,10 +201,11 @@ router.post('/:id/cod-reconciliation/:sellerId', allowRoles('admin'), asyncHandl
   }
 }));
 
-router.patch('/:id/status', allowRoles(...STAFF, 'seller'), requireApprovedSeller, asyncHandler(async (req, res) => {
+router.patch('/:id/status', allowRoles('seller'), requireApprovedSeller, asyncHandler(async (req, res) => {
   const { status } = req.body;
   if (!STATUSES.includes(status)) throw new AppError(400, 'Invalid status');
-  res.json(await orderService.updateStatus(positiveInt(req.params.id, 'id'), status, req.user));
+  const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : null;
+  res.json(await orderService.updateStatus(positiveInt(req.params.id, 'id'), status, req.user, reason));
 }));
 
 // PATCH /api/orders/:id/cancel  (khách huỷ đơn pending của mình)

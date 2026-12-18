@@ -1,5 +1,5 @@
 "use client";
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Sliders,
@@ -16,12 +16,10 @@ import { type Product } from "@/lib/agri-data";
 import { ProductCard } from "@/components/agri/product-card";
 import { useNav } from "@/lib/nav-store";
 import { BuyerHeader } from "@/components/agri/buyer-header";
-import { getApiCategories, getApiProducts, type ApiCategory } from "@/lib/api-client";
+import { getApiCategories, getApiProductsPage, getApiProductFilters, type ApiCategory, type ApiProductPageFilters } from "@/lib/api-client";
 import { mapApiProduct } from "@/lib/product-mapper";
 
 type Tab = "all" | "organic" | "ocop" | "vietgap" | "globalgap";
-
-const normalizeSearch = (value: string) => value.toLocaleLowerCase("vi").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").trim();
 
 const certs = [
   { id: "organic", label: "ORGANIC", desc: "Người bán khai báo", className: "badge-organic" },
@@ -46,22 +44,60 @@ export function BuyerProductsPage() {
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [catalogProducts, setCatalogProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<ApiCategory[]>([]);
+  const [regions, setRegions] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [requestVersion, setRequestVersion] = useState(0);
+  const [filtersError, setFiltersError] = useState("");
 
   useEffect(() => {
     let active = true;
-    Promise.all([getApiProducts(), getApiCategories()]).then(([rows, categoryRows]) => {
+    Promise.all([getApiCategories(), getApiProductFilters()]).then(([categoryRows, productFilters]) => {
       if (!active) return;
-      setCatalogProducts(rows.map(mapApiProduct));
       setCategories(categoryRows);
-      setLoadError("");
+      setRegions(productFilters.regions || []);
+      setFiltersError("");
+    }).catch((error: unknown) => {
+      if (active) setFiltersError(error instanceof Error ? error.message : "Không tải được bộ lọc sản phẩm.");
+    });
+    return () => { active = false; };
+  }, []);
+
+  const pageFilters: ApiProductPageFilters = {
+    search: searchQuery.trim() || undefined,
+    category: selectedCategory || undefined,
+    maxPrice: maxPrice ?? undefined,
+    certification: activeTab === "all" ? undefined : activeTab,
+    certifications: selectedCerts,
+    regions: selectedRegions,
+    sort: sortBy === "price-asc" ? "price_asc" : sortBy === "price-desc" ? "price_desc" : sortBy === "popular" ? "popular" : undefined,
+  };
+  const filterKey = JSON.stringify(pageFilters);
+  const latestFilterKey = useRef(filterKey);
+  latestFilterKey.current = filterKey;
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setLoadError("");
+    setCatalogProducts([]);
+    setHasMore(false);
+    setLoadingMore(false);
+    const timer = setTimeout(() => {
+      getApiProductsPage({ ...pageFilters, limit: 24, offset: 0 }).then((page) => {
+      if (!active) return;
+      setCatalogProducts(page.items.map(mapApiProduct));
+      setHasMore(page.hasMore);
     }).catch((error: unknown) => {
       if (active) setLoadError(error instanceof Error ? error.message : "Không tải được danh mục và sản phẩm.");
     }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [requestVersion]);
+    }, searchQuery.trim() ? 250 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  // pageFilters is represented by filterKey so each visible filter reloads from the server.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestVersion, filterKey]);
 
   const [previousSearchQuery, setPreviousSearchQuery] = useState(initialSearchQuery);
   if (previousSearchQuery !== initialSearchQuery) {
@@ -69,34 +105,26 @@ export function BuyerProductsPage() {
     setSearchQuery(initialSearchQuery);
   }
 
-  const filtered = useMemo(() => {
-    let result = [...catalogProducts];
-    if (selectedCategory) result = result.filter((p) => p.categorySlug === selectedCategory);
-    if (activeTab !== "all") result = result.filter((p) => p.cert === activeTab);
-    if (selectedRegions.length > 0) result = result.filter((p) => selectedRegions.includes(p.regionLabel));
-    if (selectedCerts.length > 0) result = result.filter((p) => selectedCerts.includes(p.cert));
-    if (maxPrice !== null) result = result.filter((p) => p.price <= maxPrice);
-    if (searchQuery.trim()) {
-      const q = normalizeSearch(searchQuery);
-      result = result.filter(
-        (p) =>
-          normalizeSearch(p.name).includes(q) ||
-          normalizeSearch(p.desc).includes(q) ||
-          normalizeSearch(p.seller).includes(q) ||
-          normalizeSearch(p.categoryLabel).includes(q) ||
-          normalizeSearch(p.regionLabel).includes(q)
-      );
-    }
-
-    if (sortBy === "price-asc") result.sort((a, b) => a.price - b.price);
-    else if (sortBy === "price-desc") result.sort((a, b) => b.price - a.price);
-    else if (sortBy === "new") result.sort((a, b) => (b.isNew ? 1 : 0) - (a.isNew ? 1 : 0));
-    else result.sort((a, b) => b.reviews - a.reviews);
-
-    return result;
-  }, [catalogProducts, activeTab, selectedCategory, selectedRegions, selectedCerts, maxPrice, sortBy, searchQuery]);
+  const filtered = useMemo(() => catalogProducts, [catalogProducts]);
   const maxAvailablePrice = Math.max(0, ...catalogProducts.map((product) => product.price));
-  const regions = [...new Set(catalogProducts.map((product) => product.regionLabel).filter(Boolean))].sort((a, b) => a.localeCompare(b, "vi"));
+
+  const loadMore = async () => {
+    if (loadingMore || loading || !hasMore) return;
+    const requestedFilterKey = filterKey;
+    setLoadingMore(true);
+    try {
+      const page = await getApiProductsPage({ ...pageFilters, limit: 24, offset: catalogProducts.length });
+      if (latestFilterKey.current !== requestedFilterKey) return;
+      setCatalogProducts((current) => [...current, ...page.items.map(mapApiProduct)]);
+      setHasMore(page.hasMore);
+    } catch (error) {
+      if (latestFilterKey.current === requestedFilterKey) {
+        setLoadError(error instanceof Error ? error.message : "Không tải thêm được sản phẩm.");
+      }
+    } finally {
+      if (latestFilterKey.current === requestedFilterKey) setLoadingMore(false);
+    }
+  };
 
   const toggleRegion = (id: string) =>
     setSelectedRegions((prev) => (prev.includes(id) ? prev.filter((r) => r !== id) : [...prev, id]));
@@ -276,7 +304,7 @@ export function BuyerProductsPage() {
           <div className="lg:col-span-3">
             <div className="flex items-center justify-between mb-4 bg-white p-3 rounded-xl border border-stone-200">
               <p className="text-sm text-stone-500">
-              Hiển thị <span className="font-bold text-stone-900">{filtered.length}</span> / {catalogProducts.length} sản phẩm
+              Đã tải <span className="font-bold text-stone-900">{filtered.length}</span> sản phẩm{hasMore ? " · còn sản phẩm khác" : ""}
               </p>
               <div className="flex items-center gap-2">
                 <label className="text-xs text-stone-500">Danh mục:
@@ -311,6 +339,7 @@ export function BuyerProductsPage() {
               </div>
             )}
 
+            {filtersError && <p role="status" className="mb-3 text-xs text-amber-700">Một số bộ lọc chưa tải được: {filtersError}</p>}
             {loadError ? <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700"><p>Không thể tải dữ liệu sản phẩm: {loadError}</p><Button type="button" variant="outline" className="mt-3" onClick={() => { setLoadError(""); setLoading(true); setRequestVersion(version => version + 1); }}>Thử lại</Button></div> : loading ? <div className="rounded-2xl border bg-white p-8 text-center text-sm text-stone-500">Đang tải sản phẩm từ cửa hàng…</div> : filtered.length === 0 ? (
               <div className="py-16 text-center text-stone-500 bg-white rounded-2xl border border-stone-200">
                 <LayoutGrid className="size-12 mx-auto text-stone-300 mb-3" />
@@ -327,6 +356,13 @@ export function BuyerProductsPage() {
                   ))}
                 </AnimatePresence>
               </motion.div>
+            )}
+            {!loading && !loadError && filtered.length > 0 && hasMore && (
+              <div className="mt-8 flex justify-center">
+                <Button type="button" variant="outline" onClick={loadMore} disabled={loadingMore}>
+                  {loadingMore ? "Đang tải thêm…" : "Tải thêm sản phẩm"}
+                </Button>
+              </div>
             )}
           </div>
         </div>

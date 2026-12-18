@@ -1,3 +1,11 @@
-require('dotenv').config({ path: ['.env.local', '.env'] });
-const mysql=require('mysql2/promise');
-module.exports=mysql.createPool({host:process.env.DB_HOST||'localhost',port:Number(process.env.DB_PORT||3306),user:process.env.DB_USER||'root',password:process.env.DB_PASSWORD||'',database:process.env.DB_NAME||'agrismart',waitForConnections:true,connectionLimit:10,decimalNumbers:true});
+const mysql = require('mysql2');
+const { isVercel, getMysqlPoolOptions } = require('./dbConfig');
+
+const nativePool = mysql.createPool(getMysqlPoolOptions());
+
+if (isVercel) {
+  const { attachDatabasePool } = require('@vercel/functions');
+  attachDatabasePool(nativePool);
+}
+
+module.exports = nativePool.promise();
