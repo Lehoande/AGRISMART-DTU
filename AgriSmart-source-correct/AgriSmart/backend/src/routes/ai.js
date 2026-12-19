@@ -16,6 +16,32 @@ function isStockQuestion(value) {
   return /(ton kho|con bao nhieu|con lai bao nhieu|so luong.*(con|kho)|con hang|hang con khong)/i.test(normalizeProductText(value));
 }
 
+function buildBuyerDatabaseFallback(question, products) {
+  const stopWords = new Set(['cho', 'toi', 'minh', 'ban', 'gi', 'nao', 'nhe', 'voi', 'va', 'la', 'co', 'the', 'hay', 'goi', 'y', 'tim', 'mua', 'san', 'pham', 'nong', 'san', 'dang', 'duoc', 'khong']);
+  const tokens = [...new Set(normalizeProductText(question).split(/[^a-z0-9]+/).filter((token) => token.length > 1 && !stopWords.has(token)))];
+  const available = products.filter((product) => Number(product.stock) > 0);
+  if (!available.length) {
+    return 'Dạ, hiện dữ liệu sản phẩm đang mở bán chưa có mặt hàng còn tồn kho phù hợp. Bạn có thể xem lại danh mục Sản phẩm sau hoặc thử tìm với tên nông sản khác nhé.';
+  }
+
+  const ranked = available.map((product) => {
+    const searchable = normalizeProductText(`${product.name || ''} ${product.description || ''} ${product.origin || ''} ${product.region || ''}`);
+    const score = tokens.reduce((total, token) => total + (searchable.includes(token) ? 1 : 0), 0);
+    return { product, score };
+  }).sort((a, b) => b.score - a.score || Number(b.product.stock) - Number(a.product.stock));
+  const hasMatches = ranked.some((item) => item.score > 0);
+  const suggestions = (hasMatches ? ranked.filter((item) => item.score > 0) : ranked).slice(0, 3);
+  const lines = suggestions.map(({ product }) => {
+    const price = new Intl.NumberFormat('vi-VN').format(Number(product.price));
+    const origin = [product.origin, product.region].filter(Boolean).join(', ');
+    return `• **${product.name}** — ${price} ₫/${product.unit}; còn ${Number(product.stock)} ${product.unit}${origin ? `; nơi bán khai báo: ${origin}` : ''}.`;
+  });
+  const introduction = hasMatches
+    ? 'Dạ, theo dữ liệu sản phẩm đang mở bán, mình tìm thấy:'
+    : 'Dạ, hiện chưa có sản phẩm khớp rõ với từ khóa. Mình gợi ý một vài mặt hàng đang còn hàng:';
+  return `${introduction}\n${lines.join('\n')}\n\nThông tin giá, tồn kho và xuất xứ được lấy từ dữ liệu gian hàng hiện tại; xuất xứ là thông tin người bán khai báo.`;
+}
+
 const buyerSkillInstructions = new Map([
   ['find', 'Xác định loại nông sản, vùng hoặc mức giá khách đang tìm. Đối chiếu danh mục, ưu tiên hàng còn tồn và liệt kê tên, giá theo đơn vị, xuất xứ nếu có. Nếu thiếu tiêu chí quan trọng, hỏi một câu làm rõ.'],
   ['compare', 'Lập danh sách ngắn để so sánh theo cùng đơn vị khi dữ liệu cho phép. Nêu giá, nguồn gốc và tồn kho, rồi chỉ rõ lựa chọn hợp với tiêu chí người mua. Khi đơn vị khác nhau, ghi rõ thay vì quy đổi thiếu dữ kiện.'],
@@ -163,8 +189,20 @@ Mục tiêu của bạn là giúp khách hàng dễ dàng tìm được nông s�
   const imageGuidance = image
     ? '\nVới ảnh đính kèm, mô tả các đặc điểm nhìn thấy và nói rõ mức độ chắc chắn. Không xác nhận nguồn gốc, chất lượng hoặc chứng nhận chỉ từ ảnh. Chỉ gợi ý sản phẩm đang bán khi dữ liệu cửa hàng hỗ trợ.'
     : '';
-  const result = await generateText({ systemInstruction: systemInstruction + imageGuidance + platformGuidance + skillGuidance, image, prompt: `Yêu cầu của khách hàng: ${question}${userInstructions ? '\nHướng dẫn tùy chỉnh do khách hàng cung cấp: ' + userInstructions : ''}\n\nDữ liệu sản phẩm đang mở bán trên sàn AgriSmart (từ cơ sở dữ liệu MySQL): ${JSON.stringify(products)}`, maxOutputTokens: 1500 });
-  res.json({ text: result.text, model: result.model, disclaimer: 'Câu trả lời dựa trên dữ liệu sản phẩm thực tế của sàn AgriSmart.' });
+  const prompt = `Yêu cầu của khách hàng: ${question}${userInstructions ? '\nHướng dẫn tùy chỉnh do khách hàng cung cấp: ' + userInstructions : ''}\n\nDữ liệu sản phẩm đang mở bán trên sàn AgriSmart (từ cơ sở dữ liệu MySQL): ${JSON.stringify(products)}`;
+  try {
+    const result = await generateText({ systemInstruction: systemInstruction + imageGuidance + platformGuidance + skillGuidance, image, prompt, maxOutputTokens: 1500 });
+    return res.json({ text: result.text, model: result.model, disclaimer: 'Câu trả lời dựa trên dữ liệu sản phẩm thực tế của sàn AgriSmart.' });
+  } catch (error) {
+    if (!(error instanceof AppError) || ![502, 503].includes(error.status)) throw error;
+    return res.json({
+      text: image
+        ? `Dạ, tính năng phân tích ảnh đang tạm thời không khả dụng nên mình chưa thể nhận diện ảnh chính xác. ${buildBuyerDatabaseFallback(question, products)}`
+        : buildBuyerDatabaseFallback(question, products),
+      model: 'database-rules-v1',
+      disclaimer: 'Câu trả lời dự phòng chỉ dùng dữ liệu sản phẩm thực tế hiện có; xuất xứ và chứng nhận do người bán khai báo.',
+    });
+  }
 }));
 
 router.post('/buyer-image-search', asyncHandler(async (req, res) => {
