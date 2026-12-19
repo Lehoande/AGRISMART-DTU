@@ -5,8 +5,8 @@ import { ArrowLeft, Ban, BellOff, ExternalLink, FileText, Flag, Image as ImageIc
 import { Button } from "@/components/ui/button";
 import {
   apiRequest, getAuthToken, getChatAttachment, getChatConversations, getChatMessages, openOrderChat, openProductChat, openSellerChat,
-  reportChatUser, searchChatMessages, sendChatMessage, uploadChatAttachment, setChatBlocked, setChatMuted, setChatPinned, touchChatPresence,
-  type ChatConversation, type ChatMessage, type ChatSearchResult,
+  reportChatUser, sendChatMessage, uploadChatAttachment, setChatBlocked, setChatMuted, setChatPinned, touchChatPresence,
+  type ChatConversation, type ChatMessage,
 } from "@/lib/api-client";
 
 const CHAT_ATTACHMENT_LIMIT = 4 * 1024 * 1024;
@@ -65,32 +65,9 @@ function ChatWorkspace({ productId, orderId, sellerId, conversationId, messageId
   const [retry, setRetry] = useState(0);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "unread" | "read">("all");
-  const [globalSearch, setGlobalSearch] = useState("");
-  const [globalFilters, setGlobalFilters] = useState({ sender_id: "", product_id: "", order_id: "", from: "", to: "" });
-  const [globalResults, setGlobalResults] = useState<ChatSearchResult[]>([]);
-  const [globalBusy, setGlobalBusy] = useState(false);
-  const [globalError, setGlobalError] = useState("");
   const [selectedMessageId, setSelectedMessageId] = useState(messageId);
 
   useEffect(() => { setSelectedMessageId(messageId); }, [messageId]);
-
-  async function searchAcrossChats(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const q = globalSearch.trim();
-    if (q.length < 2 || globalBusy) return;
-    setGlobalBusy(true); setGlobalError("");
-    try { setGlobalResults(await searchChatMessages({ q, ...globalFilters })); }
-    catch (reason) { setGlobalError(reason instanceof Error ? reason.message : "Không tìm được tin nhắn."); }
-    finally { setGlobalBusy(false); }
-  }
-
-  async function openSearchResult(result: ChatSearchResult) {
-    try {
-      const conversations = await getChatConversations(AbortSignal.timeout(10000));
-      const match = conversations.find(item => Number(item.id) === Number(result.conversation_id));
-      if (match) { setThreads(conversations); setSelected(match); setSelectedMessageId(Number(result.message_id)); setGlobalResults([]); }
-    } catch (reason) { setGlobalError(reason instanceof Error ? reason.message : "Không mở được hội thoại."); }
-  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -156,20 +133,6 @@ function ChatWorkspace({ productId, orderId, sellerId, conversationId, messageId
   });
 
   const list = <div className={`min-w-0 ${split && selected ? "hidden sm:block" : ""}`}>
-    <form onSubmit={event => void searchAcrossChats(event)} className="mb-2 space-y-2 rounded-lg border bg-stone-50 p-2">
-      <label className="relative block"><Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-stone-400" />
-        <input aria-label="Tìm tin nhắn trong mọi hội thoại" value={globalSearch} onChange={event => setGlobalSearch(event.target.value)}
-          placeholder="Tìm nội dung tin nhắn ở mọi hội thoại" className="h-10 w-full rounded-md border bg-white pl-9 pr-3 text-sm" /></label>
-      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">{([
-        ["sender_id", "Mã người gửi"], ["product_id", "Mã sản phẩm"], ["order_id", "Mã đơn"], ["from", "Từ ngày"], ["to", "Đến ngày"],
-      ] as const).map(([key, label]) => <input key={key} aria-label={label} type={key === "from" || key === "to" ? "date" : "number"} value={globalFilters[key]} min={key === "from" || key === "to" ? undefined : 1}
-        onChange={event => setGlobalFilters(current => ({ ...current, [key]: event.target.value }))} placeholder={label} className="h-8 min-w-0 rounded-md border bg-white px-2 text-xs" />)}</div>
-      <div className="flex justify-end"><Button size="sm" variant="outline" disabled={globalBusy || globalSearch.trim().length < 2}>{globalBusy ? "Đang tìm…" : "Tìm tin nhắn"}</Button></div>
-      {!!globalError && <p role="alert" className="text-xs text-red-700">{globalError}</p>}
-      {!!globalResults.length && <div className="max-h-44 divide-y overflow-auto rounded-md border bg-white">{globalResults.map(item => <button type="button" key={`${item.conversation_id}:${item.message_id}`} onClick={() => void openSearchResult(item)} className="block w-full p-2 text-left hover:bg-green-50">
-        <span className="block truncate text-sm">{item.body || item.attachment_name || "Tệp đính kèm"}</span><span className="text-[11px] text-stone-500">#{item.sender_id} · {item.product_name || (item.context_order_id ? `Đơn #${item.context_order_id}` : `Hội thoại #${item.conversation_id}`)} · {new Date(item.created_at).toLocaleString("vi-VN")}</span>
-      </button>)}</div>}
-    </form>
     <label className="relative mb-2 block">
       <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-stone-400" />
       <input aria-label="Tìm cuộc trò chuyện" value={search} onChange={event => setSearch(event.target.value)}
