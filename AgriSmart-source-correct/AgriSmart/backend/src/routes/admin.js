@@ -9,6 +9,7 @@ const orderService = require('../services/orderService');
 const { STATUSES } = require('../services/orderStatus');
 const { publicFoodSafetyEligibility } = require('../lib/productFoodSafety');
 const { decryptSensitive, decryptBuffer } = require('../lib/sensitiveDocuments');
+const { lockUniqueSellerPhone } = require('../lib/sellerPhone');
 
 router.use(auth(), allowRoles('admin', 'manager'));
 
@@ -181,13 +182,29 @@ router.patch('/users/:id/role', allowRoles('admin'), asyncHandler(async (req, re
   const role = String(req.body.role || '');
   if (!['customer','seller','staff','manager','admin'].includes(role)) throw new AppError(400, 'Vai trò không hợp lệ');
   if (id === Number(req.user.id)) throw new AppError(409, 'Không thể tự đổi vai trò tài khoản đang đăng nhập');
-  if (role === 'seller') {
-    const [[shop]] = await pool.query('SELECT user_id FROM seller_profiles WHERE user_id = ?', [id]);
-    if (!shop) throw new AppError(409, 'Tài khoản cần có hồ sơ gian hàng trước khi được cấp vai trò người bán.');
+  const conn = await pool.getConnection();
+  let releasePhoneLock;
+  let before;
+  try {
+    await conn.beginTransaction();
+    const [[target]] = await conn.query('SELECT role, phone FROM users WHERE id = ? FOR UPDATE', [id]);
+    if (!target) throw new AppError(404, 'Không tìm thấy tài khoản');
+    before = target.role;
+    if (role === 'seller') {
+      const [[shop]] = await conn.query('SELECT user_id FROM seller_profiles WHERE user_id = ?', [id]);
+      if (!shop) throw new AppError(409, 'Tài khoản cần có hồ sơ gian hàng trước khi được cấp vai trò người bán.');
+      const phoneLock = await lockUniqueSellerPhone(conn, target.phone, id);
+      releasePhoneLock = phoneLock.release;
+    }
+    await conn.query('UPDATE users SET role_revision=role_revision+IF(role<>?,1,0), role=? WHERE id=?', [role,role,id]);
+    await conn.commit();
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    if (releasePhoneLock) await releasePhoneLock();
+    conn.release();
   }
-  const [[before]] = await pool.query('SELECT role FROM users WHERE id = ?', [id]);
-  const [r] = await pool.query('UPDATE users SET role_revision=role_revision+IF(role<>?,1,0), role=? WHERE id=?', [role,role,id]);
-  if (!r.affectedRows) throw new AppError(404, 'Không tìm thấy tài khoản');
   if (before && before.role !== role) await recordAdminAudit(pool, req.user.id, 'user_role_changed', 'user', id, `Vai trò đổi từ ${before.role} sang ${role}.`);
   res.json({ id, role });
 }));

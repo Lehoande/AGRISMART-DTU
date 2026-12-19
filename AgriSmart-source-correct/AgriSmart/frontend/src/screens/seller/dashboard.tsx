@@ -44,6 +44,7 @@ export function SellerDashboardPage() {
   const [needsStore, setNeedsStore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showResubmit, setShowResubmit] = useState(false);
+  const canOperateStore = summary?.seller?.status === "approved";
 
   const loadData = async () => {
     try {
@@ -84,8 +85,10 @@ export function SellerDashboardPage() {
         <p className="mt-1 text-sm text-stone-500">{summary?.seller?.farm_name || "Thông tin cửa hàng"} · Dữ liệu thực từ hệ thống</p>
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" className="bg-green-700 hover:bg-green-800" onClick={() => navigate("seller-add-product")}>Đăng sản phẩm</Button>
-        <Button size="sm" variant="outline" onClick={() => navigate("seller-orders")}>Quản lý đơn hàng</Button>
+        {canOperateStore && <>
+          <Button size="sm" className="bg-green-700 hover:bg-green-800" onClick={() => navigate("seller-add-product")}>Đăng sản phẩm</Button>
+          <Button size="sm" variant="outline" onClick={() => navigate("seller-orders")}>Quản lý đơn hàng</Button>
+        </>}
         <Button size="sm" variant="outline" onClick={() => navigate("seller-revenue")}>Doanh thu &amp; biểu đồ</Button>
       </div>
     </div>
@@ -94,10 +97,10 @@ export function SellerDashboardPage() {
       <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
         <div className="flex items-center gap-2">
           <Clock className="size-5 text-amber-600" />
-          <b className="text-sm text-amber-900">Hồ sơ Căn cước công dân đang chờ Ban quản trị duyệt</b>
+          <b className="text-sm text-amber-900">Hồ sơ người bán đang chờ Ban quản trị duyệt</b>
         </div>
         <p className="mt-1 text-xs text-amber-800">
-          Bạn có thể quản lý sản phẩm hoặc xem trước giao diện. Gian hàng sẽ được mở bán công khai ngay sau khi Admin phê duyệt.
+          Bạn có thể xem thông tin cửa hàng. Đăng sản phẩm và xử lý đơn hàng sẽ mở sau khi hồ sơ được phê duyệt.
         </p>
       </div>
     )}

@@ -2,6 +2,7 @@ const { randomUUID } = require('node:crypto');
 const router = require('express').Router();
 const pool = require('../db');
 const { auth, allowRoles } = require('../middleware');
+const { lockUniqueSellerPhone } = require('../lib/sellerPhone');
 const AppError = require('../lib/AppError');
 const asyncHandler = require('../lib/asyncHandler');
 const { normalizeMobile, smsConfigured, sendOtp, checkOtp } = require('../services/smsVerification');
@@ -87,22 +88,30 @@ router.post('/confirm', asyncHandler(async (req, res) => {
       throw new AppError(400, 'Mã OTP không đúng. Hãy thử lại.');
     }
     const conn = await pool.getConnection();
+    let releasePhoneLock;
     try {
       await conn.beginTransaction();
       await conn.query('SELECT id FROM users WHERE id = ? FOR UPDATE', [req.user.id]);
+      let verifiedPhone = pending.phone;
+      if (req.user.role === 'seller') {
+        const phoneLock = await lockUniqueSellerPhone(conn, pending.phone, req.user.id);
+        releasePhoneLock = phoneLock.release;
+        verifiedPhone = phoneLock.phone;
+      }
       const [consumed] = await conn.query(
         `UPDATE phone_verification_challenges SET consumed_at = NOW()
          WHERE user_id = ? AND nonce = ? AND consumed_at IS NULL AND expires_at > NOW()`, [req.user.id, challenge],
       );
       if (!consumed.affectedRows) throw new AppError(409, 'Yêu cầu đã hết hạn hoặc đã thay đổi.');
       await conn.query('UPDATE users SET phone = ?, verified_phone = ?, phone_verified_at = NOW() WHERE id = ?',
-        [pending.phone, pending.phone, req.user.id]);
+        [verifiedPhone, verifiedPhone, req.user.id]);
       await conn.commit();
-      res.json({ phone: pending.phone, verified: true, available: true });
+      res.json({ phone: verifiedPhone, verified: true, available: true });
     } catch (error) {
       await conn.rollback();
       throw error;
     } finally {
+      if (releasePhoneLock) await releasePhoneLock();
       conn.release();
     }
   } finally {

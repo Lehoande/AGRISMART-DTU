@@ -27,8 +27,9 @@ import { useNav } from "@/lib/nav-store";
 import { sellerAgreementSections } from "@/lib/seller-agreement";
 import { SellerContractDocument } from "@/components/agri/seller-contract-document";
 import { BuyerContractDocument } from "@/components/agri/buyer-contract-document";
-import { confirmWebRecovery, requestWebRecovery, getAuthToken, loginApi, logoutApi, onboardSellerApi, registerApi, registerSellerApi, verifyLoginTwoFactor, type SellerFoodSafetyRegistrationSubmission } from "@/lib/api-client";
+import { confirmWebRecovery, requestWebRecovery, getAuthToken, getMyProfile, loginApi, logoutApi, onboardSellerApi, registerApi, registerSellerApi, verifyLoginTwoFactor, type SellerFoodSafetyRegistrationSubmission } from "@/lib/api-client";
 import { CommuneAutocomplete, DistrictAutocomplete, hasDistrictOptions, ProvinceAutocomplete } from "@/components/agri/province-autocomplete";
+import { useSellerSignupDraft, type SellerSignupDraft } from "@/lib/seller-signup-draft";
 
 export function LoginPage() {
   const navigate = useNav((s) => s.navigate);
@@ -386,10 +387,14 @@ function readFoodSafetyFile(file: File): Promise<{ fileName: string; fileData: s
 
 export function SellerSignupPage() {
   const navigate = useNav((s) => s.navigate);
+  const setSavedDraft = useSellerSignupDraft((s) => s.setDraft);
+  const clearSavedDraft = useSellerSignupDraft((s) => s.clearDraft);
   const [signupError, setSignupError] = useState("");
   const [isExistingCustomer, setIsExistingCustomer] = useState(false);
+  const [phone, setPhone] = useState("");
   const [farmLocation, setFarmLocation] = useState({ province: "", district: "", ward: "" });
   const [farmName, setFarmName] = useState("");
+  const [farmAddressDetail, setFarmAddressDetail] = useState("");
   const [showFarmSuggestions, setShowFarmSuggestions] = useState(false);
   const [citizenId, setCitizenId] = useState("");
   const [citizenCardDate, setCitizenCardDate] = useState("");
@@ -421,30 +426,38 @@ export function SellerSignupPage() {
     ? farmNameSuggestions.filter(({ name }) => name.toLocaleLowerCase("vi").includes(farmName.trim().toLocaleLowerCase("vi")))
     : farmNameSuggestions;
   useEffect(() => deferEffect(() => {
-    const timer = window.setTimeout(() => setIsExistingCustomer(Boolean(getAuthToken())), 0);
-    const rawDraft = typeof window !== "undefined" ? window.sessionStorage.getItem("agrismart_seller_signup_draft") : null;
-    if (rawDraft) {
-      try {
-        const d = JSON.parse(rawDraft);
-        if (d.farm_name) setFarmName(d.farm_name);
-        if (d.citizen_id) setCitizenId(d.citizen_id);
-        if (d.citizen_card_date) setCitizenCardDate(d.citizen_card_date);
-        if (d.id_card_front_url) setIdCardFront(d.id_card_front_url);
-        if (d.id_card_back_url) setIdCardBack(d.id_card_back_url);
-        if (d.bank_account_name) setBankAccountName(d.bank_account_name);
-        if (d.bank_name) setBankName(d.bank_name);
-        if (d.bank_account_no) setBankAccountNo(d.bank_account_no);
-        if (d.tax_id) setTaxId(d.tax_id);
-        if (d.food_safety) {
-          setFoodSafetyKind(d.food_safety.document_kind === "exemption" ? "exemption" : "certificate");
-          setFoodSafetyFile(d.food_safety.file_data && d.food_safety.file_name ? { fileName: d.food_safety.file_name, fileData: d.food_safety.file_data } : null);
-          setCertificateNumber(d.food_safety.certificate_number || "");
-          setCertificateIssuer(d.food_safety.issued_by || "");
-          setCertificateIssuedAt(d.food_safety.issued_at || "");
-          setCertificateExpiresAt(d.food_safety.expires_at || "");
-          setExemptionBasis(d.food_safety.exemption_basis || "");
-        }
-      } catch {}
+    window.sessionStorage.removeItem("agrismart_seller_signup_draft");
+    const d = useSellerSignupDraft.getState().draft;
+    const timer = window.setTimeout(() => {
+      if (!getAuthToken()) return;
+      setIsExistingCustomer(true);
+      getMyProfile().then((profile) => {
+        if (profile.role === "customer") { if (!d) setPhone(profile.phone || ""); }
+        else setSignupError("Tài khoản này đã có vai trò người bán hoặc quản trị viên.");
+      }).catch(() => setSignupError("Không tải được hồ sơ tài khoản hiện tại. Vui lòng đăng nhập lại."));
+    }, 0);
+    if (d) {
+      setPhone(d.phone || "");
+      setFarmName(d.farm_name || "");
+      setFarmAddressDetail(d.farm_address_detail || "");
+      setFarmLocation(d.farm_location || { province: "", district: "", ward: "" });
+      setCitizenId(d.citizen_id || "");
+      setCitizenCardDate(d.citizen_card_date || "");
+      setIdCardFront(d.id_card_front_url || null);
+      setIdCardBack(d.id_card_back_url || null);
+      setBankAccountName(d.bank_account_name || "");
+      setBankName(d.bank_name || "");
+      setBankAccountNo(d.bank_account_no || "");
+      setTaxId(d.tax_id || "");
+      if (d.food_safety) {
+        setFoodSafetyKind(d.food_safety.document_kind === "exemption" ? "exemption" : "certificate");
+        setFoodSafetyFile(d.food_safety.file_data && d.food_safety.file_name ? { fileName: d.food_safety.file_name, fileData: d.food_safety.file_data } : null);
+        setCertificateNumber(d.food_safety.certificate_number || "");
+        setCertificateIssuer(d.food_safety.issued_by || "");
+        setCertificateIssuedAt(d.food_safety.issued_at || "");
+        setCertificateExpiresAt(d.food_safety.expires_at || "");
+        setExemptionBasis(d.food_safety.exemption_basis || "");
+      }
     }
     return () => window.clearTimeout(timer);
   }), []);
@@ -483,7 +496,7 @@ export function SellerSignupPage() {
     setSignupError("");
     const data = new FormData(event.currentTarget);
     const phone = String(data.get("phone") || "").trim();
-    if (!isExistingCustomer && !validSignupPhone(phone)) {
+    if (!validSignupPhone(phone)) {
       setSignupError(signupPhoneError);
       return;
     }
@@ -491,6 +504,10 @@ export function SellerSignupPage() {
     const confirmPassword = String(data.get("confirmPassword") || "");
     if (!isExistingCustomer && password.length < 8) { setSignupError("Mật khẩu cần có ít nhất 8 ký tự."); return; }
     if (!isExistingCustomer && password !== confirmPassword) { setSignupError("Mật khẩu xác nhận không khớp."); return; }
+    if (farmAddressDetail.trim().length < 3) {
+      setSignupError("Vui lòng nhập số nhà, tên đường hoặc thôn/xóm của địa chỉ kinh doanh.");
+      return;
+    }
     if (!citizenId.trim() || !/^\d{12}$/.test(citizenId.trim())) {
       setSignupError("Vui lòng nhập đúng số Căn cước công dân gồm 12 chữ số.");
       return;
@@ -527,14 +544,16 @@ export function SellerSignupPage() {
       setSignupError("Số tài khoản ngân hàng cần từ 6 đến 30 ký tự chữ/số.");
       return;
     }
-    if (!/^\d{10}(\d{3}|-\d{3})?$/.test(taxId.trim())) {
+    if (taxId.trim() && !/^\d{10}(\d{3}|-\d{3})?$/.test(taxId.trim())) {
       setSignupError("Mã số thuế phải gồm 10 hoặc 13 chữ số.");
       return;
     }
-    const draft = {
+    const draft: SellerSignupDraft = {
       name: String(data.get("name") || "").trim(), phone,
       email: String(data.get("email") || "").trim(), farm_name: String(data.get("farm_name") || "").trim(),
-      farm_address: [farmLocation.ward, farmLocation.district, farmLocation.province].filter(Boolean).join(", "),
+      farm_address_detail: farmAddressDetail.trim(),
+      farm_location: farmLocation,
+      farm_address: [farmAddressDetail.trim(), farmLocation.ward, farmLocation.district, farmLocation.province].filter(Boolean).join(", "),
       citizen_id: citizenId.trim(),
       citizen_card_date: citizenCardDate,
       id_card_front_url: idCardFront,
@@ -542,7 +561,7 @@ export function SellerSignupPage() {
       bank_account_name: bankAccountName.trim(),
       bank_name: bankName.trim(),
       bank_account_no: bankAccountNo.replace(/\s+/g, "").trim(),
-      tax_id: taxId.trim(),
+      tax_id: taxId.trim() || null,
       food_safety: {
         document_kind: foodSafetyKind,
         file_name: foodSafetyFile.fileName,
@@ -555,7 +574,7 @@ export function SellerSignupPage() {
       },
       password, mode: isExistingCustomer ? "existing-customer" : "new-account",
     };
-    window.sessionStorage.setItem("agrismart_seller_signup_draft", JSON.stringify(draft));
+    setSavedDraft(draft);
     navigate("seller-agreement");
   };
 
@@ -564,7 +583,7 @@ export function SellerSignupPage() {
       <div className="max-w-3xl mx-auto">
         <button
           onClick={() => {
-            window.sessionStorage.removeItem("agrismart_seller_signup_draft");
+            clearSavedDraft();
             navigate(isExistingCustomer ? "buyer-home" : "signup-role");
           }}
           className="flex items-center gap-2 text-sm text-stone-500 hover:text-green-600 mb-4"
@@ -609,13 +628,18 @@ export function SellerSignupPage() {
               </div>
               <div>
                 <Label>Số điện thoại *</Label>
-                <Input name="phone" type="tel" placeholder="0901 234 567" className="h-11 mt-1" required />
+                <Input name="phone" type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0901 234 567" className="h-11 mt-1" required />
               </div>
               <div>
                 <Label>Email *</Label>
                 <Input name="email" type="email" placeholder="email@example.com" className="h-11 mt-1" required />
               </div>
               </>}
+              {isExistingCustomer && <div>
+                <Label>Số điện thoại liên hệ người bán *</Label>
+                <Input name="phone" type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0901 234 567" className="h-11 mt-1" required />
+                <p className="mt-1 text-xs text-stone-500">Số này sẽ được lưu vào hồ sơ tài khoản để khách hàng và đơn vị vận chuyển liên hệ.</p>
+              </div>}
               <div>
                 <Label>Tên nông trại / HTX *</Label>
                 <div className="relative">
@@ -648,6 +672,19 @@ export function SellerSignupPage() {
                   </div>}
                 </div>
                 <p className="mt-1 text-xs text-stone-500">Gợi ý từ HTX được Liên minh HTX Việt Nam giới thiệu; đây không phải danh bạ đầy đủ. Hãy nhập đúng tên trên giấy tờ nếu HTX của bạn không có trong danh sách.</p>
+              </div>
+              <div className="sm:col-span-2">
+                <Label htmlFor="farm-address-detail">Địa chỉ chi tiết của gian hàng *</Label>
+                <Input
+                  id="farm-address-detail"
+                  value={farmAddressDetail}
+                  onChange={(event) => setFarmAddressDetail(event.target.value)}
+                  placeholder="Số nhà, tên đường, thôn/xóm hoặc địa điểm cụ thể"
+                  className="h-11 mt-1"
+                  required
+                  minLength={3}
+                  maxLength={120}
+                />
               </div>
               <div>
                 <Label htmlFor="farm-province">Tỉnh / Thành phố *</Label>
@@ -839,14 +876,14 @@ export function SellerSignupPage() {
                     />
                   </div>
                   <div>
-                    <Label className="text-xs font-semibold text-stone-800">Mã số thuế *</Label>
+                    <Label className="text-xs font-semibold text-stone-800">Mã số thuế (nếu có)</Label>
                     <Input
                       value={taxId}
                       onChange={(e) => setTaxId(e.target.value)}
                       placeholder="10 hoặc 13 chữ số"
                       className="h-11 mt-1 bg-white font-mono"
-                      required
                     />
+                    <p className="mt-1 text-xs text-stone-500">Bỏ trống nếu bạn không thuộc diện phải đăng ký mã số thuế.</p>
                   </div>
                 </div>
               </div>
@@ -877,43 +914,38 @@ export function SellerSignupPage() {
 // ============================================
 export function SellerAgreementPage() {
   const navigate = useNav((s) => s.navigate);
+  const clearSavedDraft = useSellerSignupDraft((s) => s.clearDraft);
   const [agreed, setAgreed] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
   const [registrationError, setRegistrationError] = useState("");
+  const [accountCreatedButLoginFailed, setAccountCreatedButLoginFailed] = useState(false);
   const [hasBuyerSession, setHasBuyerSession] = useState(false);
-  const [sellerDraft, setSellerDraft] = useState<Record<string, any> | null>(null);
+  const [sellerDraft, setSellerDraft] = useState<SellerSignupDraft | null>(null);
 
   useEffect(() => deferEffect(() => {
+    window.sessionStorage.removeItem("agrismart_seller_signup_draft");
     const timer = window.setTimeout(() => setHasBuyerSession(Boolean(getAuthToken())), 0);
-    const raw = typeof window !== "undefined" ? window.sessionStorage.getItem("agrismart_seller_signup_draft") : null;
-    if (raw) {
-      try { setSellerDraft(JSON.parse(raw)); } catch {}
-    }
+    setSellerDraft(useSellerSignupDraft.getState().draft);
     return () => window.clearTimeout(timer);
   }), []);
 
   const cancelSellerSignup = () => {
-    window.sessionStorage.removeItem("agrismart_seller_signup_draft");
+    clearSavedDraft();
+    setSellerDraft(null);
     navigate(hasBuyerSession ? "buyer-home" : "signup-role");
   };
 
   const completeRegistration = async () => {
+    if (accountCreatedButLoginFailed) { navigate("login"); return; }
     setRegistrationError("");
-    const draft = window.sessionStorage.getItem("agrismart_seller_signup_draft");
-    if (!draft) { setRegistrationError("Không tìm thấy thông tin đăng ký. Vui lòng nhập lại thông tin."); return; }
+    const details = useSellerSignupDraft.getState().draft;
+    if (!details) { setRegistrationError("Không tìm thấy thông tin đăng ký. Vui lòng nhập lại thông tin."); return; }
     setIsRegistering(true);
+    let accountCreated = false;
     try {
-      const details = JSON.parse(draft) as {
-        name: string; phone: string; email: string; password: string;
-        farm_name: string; farm_address: string;
-        citizen_id?: string; citizen_card_date?: string;
-        id_card_front_url?: string; id_card_back_url?: string;
-        bank_account_name: string; bank_name: string; bank_account_no: string; tax_id: string;
-        food_safety: SellerFoodSafetyRegistrationSubmission;
-        mode?: string;
-      };
       if (details.mode === "existing-customer") {
         await onboardSellerApi({
+          phone: details.phone,
           farm_name: details.farm_name,
           farm_address: details.farm_address,
           citizen_id: details.citizen_id,
@@ -928,12 +960,22 @@ export function SellerAgreementPage() {
         });
       } else {
         await registerSellerApi(details);
-        await loginApi(details.email, details.password);
+        accountCreated = true;
+        const login = await loginApi(details.email, details.password);
+        if (!login.token) throw new Error("Tài khoản đã tạo nhưng phiên đăng nhập chưa được cấp.");
       }
-      window.sessionStorage.removeItem("agrismart_seller_signup_draft");
+      clearSavedDraft();
+      setSellerDraft(null);
       navigate("seller-dashboard");
     } catch (error) {
-      setRegistrationError(error instanceof Error ? error.message : "Không thể tạo tài khoản người bán.");
+      if (accountCreated) {
+        clearSavedDraft();
+        setSellerDraft(null);
+        setAccountCreatedButLoginFailed(true);
+        setRegistrationError("Tài khoản Seller đã được tạo và hồ sơ đang chờ duyệt. Hãy đăng nhập bằng email và mật khẩu vừa đăng ký.");
+      } else {
+        setRegistrationError(error instanceof Error ? error.message : "Không thể tạo tài khoản người bán.");
+      }
     } finally { setIsRegistering(false); }
   };
 
@@ -1034,12 +1076,12 @@ export function SellerAgreementPage() {
 
             <Button
               size="lg"
-              disabled={!agreed || isRegistering}
+              disabled={(!agreed && !accountCreatedButLoginFailed) || isRegistering}
               onClick={completeRegistration}
               className="w-full h-12 bg-amber-500 hover:bg-amber-600 disabled:opacity-40 disabled:cursor-not-allowed shadow-lg font-semibold text-base"
             >
-              {isRegistering ? "Đang gửi hồ sơ và khởi tạo gian hàng…" : agreed ? "Ký điện tử & Hoàn tất tạo gian hàng" : "Vui lòng tích đồng ý điều khoản để tiếp tục"}
-              <ArrowRight className="size-4 ml-2" />
+              {isRegistering ? "Đang gửi hồ sơ và khởi tạo gian hàng…" : accountCreatedButLoginFailed ? "Đi đến đăng nhập" : agreed ? "Ký điện tử & Hoàn tất tạo gian hàng" : "Vui lòng tích đồng ý điều khoản để tiếp tục"}
+              {!accountCreatedButLoginFailed && <ArrowRight className="size-4 ml-2" />}
             </Button>
           </div>
         </Card>

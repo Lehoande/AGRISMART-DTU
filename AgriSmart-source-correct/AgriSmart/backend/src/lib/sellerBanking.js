@@ -1,7 +1,7 @@
 const AppError = require('./AppError');
 
 /**
- * Validates required seller banking and tax information during shop registration/onboarding.
+ * Validates seller payout details and an optional tax ID.
  */
 function parseSellerBanking(body) {
   const bankAccountName = typeof body.bank_account_name === 'string' ? body.bank_account_name.trim() : '';
@@ -18,11 +18,11 @@ function parseSellerBanking(body) {
   if (!/^[A-Za-z0-9]{6,30}$/.test(bankAccountNo)) {
     throw new AppError(400, 'Số tài khoản ngân hàng cần từ 6 đến 30 ký tự chữ/số.');
   }
-  if (!/^\d{10}(\d{3}|-\d{3})?$/.test(taxId)) {
+  if (taxId && !/^\d{10}(\d{3}|-\d{3})?$/.test(taxId)) {
     throw new AppError(400, 'Mã số thuế phải gồm 10 chữ số hoặc 13 chữ số (hoặc dạng 10-3 số).');
   }
 
-  return { bankAccountName, bankName, bankAccountNo, taxId };
+  return { bankAccountName, bankName, bankAccountNo, taxId: taxId || null };
 }
 
 module.exports = { parseSellerBanking };

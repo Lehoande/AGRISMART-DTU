@@ -4,6 +4,7 @@ const { parseOptionalJpeg } = require('./lib/jpeg');
 const { encryptSensitive } = require('./lib/sensitiveDocuments');
 const { parseSellerFoodSafety, saveSellerFoodSafetyCertificate } = require('./lib/sellerFoodSafety');
 const { parseSellerIdentityDocuments } = require('./lib/sellerIdentityDocuments');
+const { lockUniqueSellerPhone } = require('./lib/sellerPhone');
 const { createDirectUpload, readDirectUpload, deleteDirectUpload } = require('./services/directUploads');
 const { MAX_CERT_BYTES, ALLOWED_MIMES, matchesMagicBytes } = require('./lib/certificateFile');
 const { isCronAuthorized } = require('./lib/cronAuth');
@@ -74,19 +75,22 @@ app.post('/api/auth/register-seller',[
   }
   const identity = parseSellerIdentityDocuments(q.body);
   const conn=await pool.getConnection();
+  let releasePhoneLock;
   try {
     await conn.beginTransaction();
     const [old]=await conn.query('SELECT id FROM users WHERE email=? FOR UPDATE',[email]);
     if(old.length){await conn.rollback();return s.status(409).json({message:'Email đã được đăng ký.'})}
+    const phoneLock = await lockUniqueSellerPhone(conn, phone);
+    releasePhoneLock = phoneLock.release;
     const hash=await bcrypt.hash(password,12);
-    const [created]=await conn.query('INSERT INTO users(name,email,password_hash,phone,address,role) VALUES(?,?,?,?,?,\'seller\')',[name.trim(),email,hash,normalizeMobile(phone),farm_address.trim()]);
+    const [created]=await conn.query('INSERT INTO users(name,email,password_hash,phone,address,role) VALUES(?,?,?,?,?,\'seller\')',[name.trim(),email,hash,phoneLock.phone,farm_address.trim()]);
     await conn.query("INSERT INTO seller_profiles(user_id,farm_name,farm_address,citizen_id,citizen_card_date,id_card_front_url,id_card_back_url,bank_account_name,bank_name,bank_account_no,tax_id,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending')",[created.insertId,farm_name.trim(),farm_address.trim(),encryptSensitive(identity.citizenId),identity.citizenCardDate,encryptSensitive(identity.idCardFrontUrl),encryptSensitive(identity.idCardBackUrl),encryptSensitive(banking.bankAccountName),encryptSensitive(banking.bankName),encryptSensitive(banking.bankAccountNo),encryptSensitive(banking.taxId)]);
     await saveSellerFoodSafetyCertificate(conn, created.insertId, foodSafety);
     await conn.commit();
     if (pendingCertificateKey) await deleteDirectUpload(pendingCertificateKey).catch(()=>{});
     s.status(201).json({id:created.insertId,message:'Seller account created.'});
   } catch(error) { await conn.rollback(); if (pendingCertificateKey) await deleteDirectUpload(pendingCertificateKey).catch(()=>{}); throw error; }
-  finally { conn.release(); }
+  finally { if (releasePhoneLock) await releasePhoneLock(); conn.release(); }
 }));
 async function finishLogin(res, account, password) {
   if (!account || !await bcrypt.compare(password, account.password_hash)) {
@@ -125,7 +129,48 @@ app.post('/api/auth/seller-login', [
 }));
 app.get('/api/auth/me',auth(),run(async(q,s)=>{const [r]=await pool.query('SELECT id,public_id,name,email,phone,address,ward,district,province,role,avatar_url,created_at,is_active FROM users WHERE id=?',[q.user.id]);s.json(r[0]||{})}));
 app.patch('/api/auth/avatar',auth(),run(async(q,s)=>{const avatar=q.body.avatar_url;if(avatar!==null&&(typeof avatar!=='string'||avatar.length>60000||!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(avatar)))return s.status(400).json({message:'Ảnh đại diện không hợp lệ hoặc quá lớn.'});await pool.query('UPDATE users SET avatar_url=? WHERE id=?',[avatar,q.user.id]);s.json({avatar_url:avatar})}));
-app.patch('/api/auth/me',[auth(),body('name').trim().isLength({min:2,max:120}),body('phone').optional({nullable:true}).isLength({max:30}),body('address').optional({nullable:true}).isLength({max:5000}),body('ward').optional({nullable:true}).isLength({max:120}),body('district').optional({nullable:true}).isLength({max:120}),body('province').optional({nullable:true}).isLength({max:120})],check,run(async(q,s)=>{const name=String(q.body.name).trim(),phone=q.body.phone?String(q.body.phone).trim():null,address=q.body.address?String(q.body.address).trim():null,ward=q.body.ward?String(q.body.ward).trim():null,district=q.body.district?String(q.body.district).trim():null,province=q.body.province?String(q.body.province).trim():null;if(phone&&!/^[+\d][\d\s.-]{7,14}$/.test(phone))return s.status(400).json({message:'Số điện thoại không hợp lệ'});await pool.query('UPDATE users SET name=?,phone=?,address=?,ward=?,district=?,province=?,phone_verified_at=IF(verified_phone=?,phone_verified_at,NULL),verified_phone=IF(verified_phone=?,verified_phone,NULL) WHERE id=?',[name,normalizeMobile(phone)||phone,address,ward,district,province,normalizeMobile(phone),normalizeMobile(phone),q.user.id]);const [rows]=await pool.query('SELECT id,public_id,name,email,phone,address,ward,district,province,role,avatar_url,created_at FROM users WHERE id=?',[q.user.id]);s.json(rows[0])}));
+app.patch('/api/auth/me',[
+  auth(), body('name').trim().isLength({ min: 2, max: 120 }),
+  body('phone').optional({ nullable: true }).isLength({ max: 30 }),
+  body('address').optional({ nullable: true }).isLength({ max: 5000 }),
+  body('ward').optional({ nullable: true }).isLength({ max: 120 }),
+  body('district').optional({ nullable: true }).isLength({ max: 120 }),
+  body('province').optional({ nullable: true }).isLength({ max: 120 }),
+], check, run(async (q, s) => {
+  const name = String(q.body.name).trim();
+  let phone = q.body.phone ? String(q.body.phone).trim() : null;
+  const address = q.body.address ? String(q.body.address).trim() : null;
+  const ward = q.body.ward ? String(q.body.ward).trim() : null;
+  const district = q.body.district ? String(q.body.district).trim() : null;
+  const province = q.body.province ? String(q.body.province).trim() : null;
+  if (phone && !/^[+\d][\d\s.-]{7,14}$/.test(phone)) return s.status(400).json({ message: 'Số điện thoại không hợp lệ' });
+
+  const conn = await pool.getConnection();
+  let releasePhoneLock;
+  try {
+    await conn.beginTransaction();
+    if (q.user.role === 'seller' && phone) {
+      const phoneLock = await lockUniqueSellerPhone(conn, phone, q.user.id);
+      releasePhoneLock = phoneLock.release;
+      phone = phoneLock.phone;
+    } else {
+      phone = normalizeMobile(phone) || phone;
+    }
+    await conn.query(
+      'UPDATE users SET name=?,phone=?,address=?,ward=?,district=?,province=?,phone_verified_at=IF(verified_phone=?,phone_verified_at,NULL),verified_phone=IF(verified_phone=?,verified_phone,NULL) WHERE id=?',
+      [name, phone, address, ward, district, province, normalizeMobile(phone), normalizeMobile(phone), q.user.id],
+    );
+    const [rows] = await conn.query('SELECT id,public_id,name,email,phone,address,ward,district,province,role,avatar_url,created_at FROM users WHERE id=?', [q.user.id]);
+    await conn.commit();
+    s.json(rows[0]);
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    if (releasePhoneLock) await releasePhoneLock();
+    conn.release();
+  }
+}));
 app.use('/api/products',require('./routes/products'));
 app.use('/api/seller/onboard',require('./routes/sellerOnboard'));
 app.use('/api/seller',require('./routes/seller'));

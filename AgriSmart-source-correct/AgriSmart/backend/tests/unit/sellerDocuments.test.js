@@ -6,6 +6,8 @@ process.env.AGRISMART_DOCUMENT_ENCRYPTION_KEY = 'agrismart-unit-test-document-ke
 const { parseSellerIdentityDocuments } = require('../../src/lib/sellerIdentityDocuments');
 const { parseSellerFoodSafety } = require('../../src/lib/sellerFoodSafety');
 const { encryptSensitive, decryptSensitive, encryptBuffer, decryptBuffer } = require('../../src/lib/sensitiveDocuments');
+const { parseSellerBanking } = require('../../src/lib/sellerBanking');
+const { lockUniqueSellerPhone } = require('../../src/lib/sellerPhone');
 
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
 const jpegDataUrl = `data:image/jpeg;base64,${jpeg.toString('base64')}`;
@@ -46,6 +48,33 @@ test('seller exemption evidence accepts an uploaded file and a substantive legal
   });
   assert.equal(exemption.documentKind, 'exemption');
   assert.equal(exemption.exemptionBasis.length > 10, true);
+});
+
+test('seller tax ID is optional but validated when supplied', () => {
+  const banking = parseSellerBanking({
+    bank_account_name: 'NGUYEN VAN A', bank_name: 'MB Bank', bank_account_no: '12345678', tax_id: '',
+  });
+  assert.equal(banking.taxId, null);
+  assert.equal(parseSellerBanking({
+    bank_account_name: 'NGUYEN VAN A', bank_name: 'MB Bank', bank_account_no: '12345678', tax_id: '0123456789',
+  }).taxId, '0123456789');
+  assert.throws(() => parseSellerBanking({
+    bank_account_name: 'NGUYEN VAN A', bank_name: 'MB Bank', bank_account_no: '12345678', tax_id: 'wrong',
+  }), /Mã số thuế/);
+});
+
+test('seller phone uniqueness normalizes local formats and releases the lock on conflict', async () => {
+  const calls = [];
+  const conn = {
+    async query(sql, params) {
+      calls.push({ sql, params });
+      if (sql.includes('GET_LOCK')) return [[{ acquired: 1 }], []];
+      if (sql.includes('RELEASE_LOCK')) return [[{ released: 1 }], []];
+      return [[{ id: 7, phone: '+84 901-234-567' }], []];
+    },
+  };
+  await assert.rejects(lockUniqueSellerPhone(conn, '0901 234 567'), { status: 409 });
+  assert.equal(calls.filter(({ sql }) => sql.includes('RELEASE_LOCK')).length, 1);
 });
 
 test('encrypted identity values and document files round-trip and reject tampering', () => {

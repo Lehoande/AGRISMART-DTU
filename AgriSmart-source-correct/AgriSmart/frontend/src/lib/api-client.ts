@@ -332,12 +332,12 @@ async function prepareSellerFoodSafetyUpload(
   return { ...foodSafety, file_data: undefined, upload_id: uploaded.upload_id, mime_type: uploaded.mimeType, size: uploaded.size };
 }
 
-export async function registerSellerApi(payload: { name: string; email: string; password: string; phone: string; farm_name: string; farm_address: string; citizen_id?: string | null; citizen_card_date?: string | null; id_card_front_url?: string | null; id_card_back_url?: string | null; bank_account_name: string; bank_name: string; bank_account_no: string; tax_id: string; food_safety: SellerFoodSafetyRegistrationSubmission }) {
+export async function registerSellerApi(payload: { name: string; email: string; password: string; phone: string; farm_name: string; farm_address: string; citizen_id?: string | null; citizen_card_date?: string | null; id_card_front_url?: string | null; id_card_back_url?: string | null; bank_account_name: string; bank_name: string; bank_account_no: string; tax_id?: string | null; food_safety: SellerFoodSafetyRegistrationSubmission }) {
   const food_safety = await prepareSellerFoodSafetyUpload(payload.food_safety, '/auth/register-seller/upload-url', false);
   return request<{ id: number; message: string }>('/auth/register-seller', { method: 'POST', body: JSON.stringify({ ...payload, food_safety }) });
 }
 
-export async function onboardSellerApi(payload: { farm_name: string; farm_address: string; citizen_id?: string | null; citizen_card_date?: string | null; id_card_front_url?: string | null; id_card_back_url?: string | null; bank_account_name: string; bank_name: string; bank_account_no: string; tax_id: string; food_safety: SellerFoodSafetyRegistrationSubmission }) {
+export async function onboardSellerApi(payload: { phone: string; farm_name: string; farm_address: string; citizen_id?: string | null; citizen_card_date?: string | null; id_card_front_url?: string | null; id_card_back_url?: string | null; bank_account_name: string; bank_name: string; bank_account_no: string; tax_id?: string | null; food_safety: SellerFoodSafetyRegistrationSubmission }) {
   const food_safety = await prepareSellerFoodSafetyUpload(payload.food_safety, '/seller/onboard/food-safety-upload-url', true);
   const result = await apiRequest<{ token: string; user: { id: number; name: string; email: string; role: string } }>('/seller/onboard', {
     method: 'POST', body: JSON.stringify({ ...payload, food_safety }),

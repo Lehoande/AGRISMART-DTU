@@ -38,6 +38,7 @@ const sidebarItems: { label: string; page: PageId; icon: typeof LayoutDashboard 
   { label: "Thỏa thuận", page: "seller-agreement-view", icon: FileText },
   { label: "Cài đặt", page: "seller-settings", icon: Settings },
 ];
+const approvalRequiredPages = new Set<PageId>(["seller-products", "seller-batches", "seller-orders"]);
 
 export function SellerLayout({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -47,6 +48,10 @@ export function SellerLayout({ children }: { children: React.ReactNode }) {
   const [sellerStatusLoaded, setSellerStatusLoaded] = useState(false);
   const navigate = useNav((s) => s.navigate);
   const currentPage = useNav((s) => s.currentPage);
+  const canOperateStore = sellerIdentity?.status === "approved";
+  const visibleSidebarItems = canOperateStore
+    ? sidebarItems
+    : sidebarItems.filter((item) => !approvalRequiredPages.has(item.page));
 
   useEffect(() => {
     let active = true;
@@ -82,7 +87,7 @@ export function SellerLayout({ children }: { children: React.ReactNode }) {
 
         <nav className="flex-1 overflow-y-auto py-3">
           <BuyerSellerChatButton variant="ghost" className="w-full justify-start rounded-none px-5 text-green-100 hover:bg-green-800 hover:text-white">Tin nhắn</BuyerSellerChatButton>
-          {sidebarItems.map((item, i) => {
+          {visibleSidebarItems.map((item, i) => {
             const isActive = currentPage === item.page;
             const badgeCount = menuCounts[item.page] || 0;
             return (
@@ -163,7 +168,7 @@ export function SellerLayout({ children }: { children: React.ReactNode }) {
                 </button>
               </div>
               <nav className="flex-1 overflow-y-auto py-3">
-                {sidebarItems.map((item, i) => {
+                {visibleSidebarItems.map((item, i) => {
                   const isActive = currentPage === item.page;
                   const badgeCount = menuCounts[item.page] || 0;
                   return (

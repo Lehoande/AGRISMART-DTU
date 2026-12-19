@@ -10,6 +10,7 @@ const { parseSellerFoodSafety, saveSellerFoodSafetyCertificate } = require('../l
 const { MAX_CERT_BYTES, ALLOWED_MIMES, matchesMagicBytes } = require('../lib/certificateFile');
 const { createDirectUpload, readDirectUpload, deleteDirectUpload } = require('../services/directUploads');
 const { parseSellerIdentityDocuments } = require('../lib/sellerIdentityDocuments');
+const { lockUniqueSellerPhone } = require('../lib/sellerPhone');
 
 router.post('/food-safety-upload-url', auth(), allowRoles('customer'), asyncHandler(async (req, res) => {
   const upload = await createDirectUpload({
@@ -26,6 +27,7 @@ router.post('/', auth(), allowRoles('customer'), asyncHandler(async (req, res) =
   const farmAddress = String(req.body.farm_address || '').trim();
   const identity = parseSellerIdentityDocuments(req.body);
   const banking = parseSellerBanking(req.body);
+  const rawPhone = req.body.phone;
   let foodSafety;
   let pendingCertificateKey;
   const foodSafetyBody = req.body.food_safety || {};
@@ -47,11 +49,14 @@ router.post('/', auth(), allowRoles('customer'), asyncHandler(async (req, res) =
   if (farmAddress.length < 5 || farmAddress.length > 500) throw new AppError(400, 'Địa chỉ nông trại cần từ 5 đến 500 ký tự');
 
   const conn = await pool.getConnection();
+  let releasePhoneLock;
   try {
     await conn.beginTransaction();
     const [[user]] = await conn.query('SELECT id, name, email, role, role_revision FROM users WHERE id = ? FOR UPDATE', [req.user.id]);
     if (!user || user.role !== 'customer') throw new AppError(409, 'Tài khoản này không thể tạo thêm gian hàng');
-    await conn.query("UPDATE users SET role = 'seller', role_revision = role_revision + 1 WHERE id = ?", [user.id]);
+    const phoneLock = await lockUniqueSellerPhone(conn, rawPhone, user.id);
+    releasePhoneLock = phoneLock.release;
+    await conn.query("UPDATE users SET role = 'seller', role_revision = role_revision + 1, phone_verified_at = IF(verified_phone = ?, phone_verified_at, NULL), verified_phone = IF(verified_phone = ?, verified_phone, NULL), phone = ? WHERE id = ?", [phoneLock.phone, phoneLock.phone, phoneLock.phone, user.id]);
     await conn.query(
       "INSERT INTO seller_profiles(user_id, farm_name, farm_address, citizen_id, citizen_card_date, id_card_front_url, id_card_back_url, bank_account_name, bank_name, bank_account_no, tax_id, status) VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending') ON DUPLICATE KEY UPDATE farm_name=VALUES(farm_name), farm_address=VALUES(farm_address), citizen_id=VALUES(citizen_id), citizen_card_date=VALUES(citizen_card_date), id_card_front_url=VALUES(id_card_front_url), id_card_back_url=VALUES(id_card_back_url), bank_account_name=VALUES(bank_account_name), bank_name=VALUES(bank_name), bank_account_no=VALUES(bank_account_no), tax_id=VALUES(tax_id), status='pending', reviewed_at=NULL, reviewed_by=NULL, review_note=NULL",
       [user.id, farmName, farmAddress, encryptSensitive(identity.citizenId), identity.citizenCardDate, encryptSensitive(identity.idCardFrontUrl), encryptSensitive(identity.idCardBackUrl), encryptSensitive(banking.bankAccountName), encryptSensitive(banking.bankName), encryptSensitive(banking.bankAccountNo), encryptSensitive(banking.taxId)]
@@ -66,6 +71,7 @@ router.post('/', auth(), allowRoles('customer'), asyncHandler(async (req, res) =
     if (pendingCertificateKey) await deleteDirectUpload(pendingCertificateKey).catch(() => {});
     throw error;
   } finally {
+    if (releasePhoneLock) await releasePhoneLock();
     conn.release();
   }
 }));
