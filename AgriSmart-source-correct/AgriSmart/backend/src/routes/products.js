@@ -453,14 +453,14 @@ router.patch('/:id', auth(), allowRoles('seller', 'admin', 'manager'), requireAp
       }
       if (p.stock !== undefined) await setProductStock(conn, id, Number(p.stock));
       const [certificate] = await conn.query(
-        `UPDATE product_food_safety_certificates SET status = 'pending', review_note = ?, reviewed_by = NULL, reviewed_at = NULL
-         WHERE product_id = ? AND seller_id = ? AND status = 'verified'`,
-        ['Thông tin sản phẩm đã thay đổi; cần Admin rà soát lại ATTP trước khi hiển thị.', id, req.user.id],
+        `UPDATE product_food_safety_certificates SET status = 'rejected', review_note = ?, reviewed_by = NULL, reviewed_at = NULL
+         WHERE product_id = ? AND seller_id = ? AND status IN ('pending', 'verified')`,
+        ['Thông tin sản phẩm đã thay đổi; hãy gửi minh chứng ATTP khớp với thông tin mới.', id, req.user.id],
       );
       if (certificate.affectedRows) {
         await notifyUser(conn, req.user.id, {
-          type: 'product_food_safety_pending', title: 'Sản phẩm chờ Admin duyệt lại',
-          message: 'Bạn đã thay đổi thông tin nguồn gốc hoặc an toàn sản phẩm. Mặt hàng tạm ẩn đến khi Admin rà soát lại hồ sơ ATTP.',
+          type: 'product_food_safety_rejected', title: 'Cần gửi lại minh chứng ATTP',
+          message: 'Bạn đã thay đổi thông tin sản phẩm. Mặt hàng tạm ẩn đến khi bạn gửi minh chứng ATTP khớp với thông tin mới.',
         });
       }
       await conn.commit();

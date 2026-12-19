@@ -7,14 +7,17 @@ import {
   Eye,
   Trash2,
   Upload,
+  Pencil,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { SellerLayout } from "@/components/agri/seller-layout";
 import { useNav } from "@/lib/nav-store";
-import { archiveProduct, createSellerOrder, getMyProducts, updateSellerProduct, updateOrderStatus, getSellerWebOrders, saveSellerFulfillment, syncSellerShipment, getSellerTraceLabel, createSellerVariant, changeSellerVariant, uploadSellerProductFoodSafetyCertificate, getSellerBatches, createSellerBatch, getSellerBatchTraceLabel, type SellerProductBatch, type SellerWebOrder, type ApiProduct } from "@/lib/api-client";
+import { archiveProduct, deleteSellerProduct, createSellerOrder, getMyProducts, getApiCategories, updateSellerProduct, updateOrderStatus, getSellerWebOrders, saveSellerFulfillment, syncSellerShipment, getSellerTraceLabel, createSellerVariant, changeSellerVariant, uploadSellerProductFoodSafetyCertificate, getSellerBatches, createSellerBatch, getSellerBatchTraceLabel, type SellerProductBatch, type SellerWebOrder, type ApiProduct, type ApiCategory } from "@/lib/api-client";
 import { useToast } from "@/hooks/use-toast";
 import { ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, statusLabel } from "@/lib/status-labels";
 import {
@@ -32,6 +35,7 @@ export function SellerProductsPage() {
   const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [sellerProducts, setSellerProducts] = useState<ApiProduct[]>([]);
+  const [categories, setCategories] = useState<ApiCategory[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedProductIds, setSelectedProductIds] = useState<number[]>([]);
@@ -44,10 +48,24 @@ export function SellerProductsPage() {
     finally { setIsLoading(false); }
   };
   useEffect(() => { const timer = window.setTimeout(() => { void loadProducts(); }, 0); return () => window.clearTimeout(timer); }, []);
+  useEffect(() => { getApiCategories().then(setCategories).catch(() => setCategories([])); }, []);
 
   const hideProduct = async (id: number) => {
     try { await archiveProduct(id); toast({ title: "Đã ẩn sản phẩm" }); await loadProducts(); }
     catch (reason) { toast({ title: "Không thể ẩn sản phẩm", description: reason instanceof Error ? reason.message : "Vui lòng thử lại.", variant: "destructive" }); }
+  };
+
+  const removeProduct = async (product: ApiProduct) => {
+    const familySize = sellerProducts.filter(item => Number(item.variant_parent_id) === product.id && !!item.is_active).length;
+    const suffix = familySize ? ` và ${familySize} quy cách đi kèm` : "";
+    if (!window.confirm(`Xóa “${product.name}”${suffix}? Sản phẩm đã có đơn hàng hoặc đánh giá sẽ được giữ lại để bảo toàn lịch sử.`)) return;
+    try {
+      const result = await deleteSellerProduct(product.id);
+      toast({ title: result.message });
+      await loadProducts();
+    } catch (reason) {
+      toast({ title: "Không thể xóa sản phẩm", description: reason instanceof Error ? reason.message : "Vui lòng thử lại.", variant: "destructive" });
+    }
   };
 
   const uploadCertificate = async (product: ApiProduct, file?: File) => {
@@ -71,7 +89,7 @@ export function SellerProductsPage() {
         reader.readAsDataURL(file);
       });
       await uploadSellerProductFoodSafetyCertificate(product.id, fileData, file.name);
-      toast({ title: "Đã gửi minh chứng ATTP", description: "Sản phẩm sẽ được hiển thị sau khi quản trị viên xác minh." });
+      toast({ title: "Đã gửi minh chứng ATTP", description: "Sản phẩm được hiển thị khi thông tin bắt buộc và hồ sơ đã gửi đầy đủ." });
       await loadProducts();
     } catch (reason) {
       toast({ title: "Không tải được minh chứng", description: reason instanceof Error ? reason.message : "Vui lòng thử lại.", variant: "destructive" });
@@ -125,7 +143,7 @@ export function SellerProductsPage() {
       </div>
 
       <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-        Sản phẩm chỉ xuất hiện với người mua sau khi có minh chứng ATTP được quản trị viên xác minh. Bạn có thể tải hồ sơ ngay trên thẻ sản phẩm.
+        Sản phẩm chỉ xuất hiện với người mua khi đã khai báo đủ thông tin và gửi minh chứng ATTP. Admin vẫn có thể giám sát, tạm ẩn mặt hàng vi phạm.
       </p>
 
       <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border bg-white p-3">
@@ -156,7 +174,7 @@ export function SellerProductsPage() {
                 {p.product_food_safety_status === "verified" ? p.certification || "ATTP đã xác minh" : p.certification ? `Người bán khai báo: ${p.certification}` : "Chưa khai báo ATTP"}
               </Badge>
               <Badge className={`absolute top-2 right-2 text-[10px] ${!p.is_active || p.product_food_safety_status === "verified" ? "bg-emerald-600 hover:bg-emerald-600" : p.product_food_safety_status === "rejected" ? "bg-red-600 hover:bg-red-600" : "bg-amber-600 hover:bg-amber-600"}`}>
-                {!p.is_active ? "Đã ẩn" : p.product_food_safety_status === "verified" ? "Đang hiển thị" : p.product_food_safety_status === "pending" ? "Chờ xác minh ATTP" : p.product_food_safety_status === "rejected" ? "Bổ sung minh chứng ATTP" : "Chưa khai báo ATTP"}
+                {!p.is_active ? "Đã ẩn" : p.product_food_safety_status === "verified" || p.product_food_safety_status === "pending" ? "Đang hiển thị" : p.product_food_safety_status === "rejected" ? "Cần gửi lại ATTP" : "Chưa khai báo ATTP"}
               </Badge>
             </div>
             <div className="p-3">
@@ -172,7 +190,7 @@ export function SellerProductsPage() {
               {!!p.pending_batch_count && <p className="mt-1 text-xs font-medium text-amber-800">{p.pending_batch_count} lô đang chờ quản trị viên duyệt</p>}
               {!!p.expiring_batch_count && <p className="mt-1 text-xs font-medium text-orange-800">{p.expiring_batch_count} lô còn hạn sử dụng trong 14 ngày · kiểm tra mục Lô hàng</p>}
               <p className={`mt-1 text-xs font-medium ${p.product_food_safety_status === "verified" ? "text-green-700" : p.product_food_safety_status === "pending" ? "text-amber-700" : p.product_food_safety_status === "rejected" ? "text-red-700" : "text-stone-500"}`}>
-                Minh chứng ATTP: {p.product_food_safety_status === "verified" ? "Đã xác minh" : p.product_food_safety_status === "pending" ? "Đang chờ duyệt" : p.product_food_safety_status === "rejected" ? "Bị từ chối · cần tải lại" : "Chưa tải lên · sản phẩm đang bị ẩn khỏi người mua"}
+                Minh chứng ATTP: {p.product_food_safety_status === "verified" ? "Đã xác minh trước đây" : p.product_food_safety_status === "pending" ? "Đã gửi hồ sơ" : p.product_food_safety_status === "rejected" ? "Cần tải lại hồ sơ khớp thông tin sản phẩm" : "Chưa tải lên · sản phẩm đang bị ẩn khỏi người mua"}
               </p>
               {p.product_food_safety_status !== "verified" && <label className={`mt-2 inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-lg border px-3 text-xs font-semibold ${uploadingCertificateId === p.id ? "pointer-events-none opacity-60" : ""}`}>
                 <Upload className="size-3.5" />{uploadingCertificateId === p.id ? "Đang tải…" : p.product_food_safety_status === "pending" ? "Thay minh chứng ATTP" : "Tải minh chứng ATTP"}
@@ -182,6 +200,10 @@ export function SellerProductsPage() {
               <div className="grid grid-cols-2 gap-1.5 mt-3">
                 <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => hideProduct(p.id)}>
                   <Eye className="size-3.5 mr-1" /> Ẩn
+                </Button>
+                <SellerProductEditDialog product={p} categories={categories} onSaved={loadProducts} />
+                <Button size="sm" variant="destructive" className="h-8 text-xs" onClick={() => void removeProduct(p)}>
+                  <Trash2 className="size-3.5 mr-1" /> Xóa
                 </Button>
                 <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => navigate("seller-add-product")}>
                   Thêm mới
@@ -195,6 +217,131 @@ export function SellerProductsPage() {
       </div>
     </SellerLayout>
   );
+}
+
+function SellerProductEditDialog({ product, categories, onSaved }: {
+  product: ApiProduct; categories: ApiCategory[]; onSaved: () => Promise<void>;
+}) {
+  const { toast } = useToast();
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [draft, setDraft] = useState(() => ({
+    name: product.name, category_id: product.category_id ? String(product.category_id) : "",
+    description: product.description || "", price: String(product.price), unit: product.unit,
+    stock: String(product.stock), origin: product.origin || "", region: product.region || "",
+    harvest_date: product.harvest_date?.slice(0, 10) || "", certification: product.certification || "",
+    storage_condition: product.storage_condition || "",
+  }));
+
+  useEffect(() => {
+    setDraft({
+      name: product.name, category_id: product.category_id ? String(product.category_id) : "",
+      description: product.description || "", price: String(product.price), unit: product.unit,
+      stock: String(product.stock), origin: product.origin || "", region: product.region || "",
+      harvest_date: product.harvest_date?.slice(0, 10) || "", certification: product.certification || "",
+      storage_condition: product.storage_condition || "",
+    });
+    setError("");
+  }, [product]);
+
+  async function save(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    setError("");
+    const price = Number(draft.price);
+    const stock = Number(draft.stock);
+    if (draft.name.trim().length < 2 || !draft.unit.trim() || !Number.isFinite(price) || price <= 0
+      || !Number.isSafeInteger(stock) || stock < 0) {
+      setError("Nhập tên, đơn vị, giá lớn hơn 0 và tồn kho là số nguyên không âm.");
+      return;
+    }
+    if (draft.description.trim().length < 10 || draft.origin.trim().length < 2
+      || (draft.region.trim() && draft.region.trim().length < 2)
+      || (draft.harvest_date && (!/^\d{4}-\d{2}-\d{2}$/.test(draft.harvest_date)
+        || Number.isNaN(Date.parse(`${draft.harvest_date}T00:00:00Z`))
+        || new Date(`${draft.harvest_date}T00:00:00Z`).toISOString().slice(0, 10) !== draft.harvest_date))
+      || draft.storage_condition.trim().length < 3) {
+      setError("Kiểm tra mô tả, nguồn gốc, ngày thu hoạch và cách bảo quản.");
+      return;
+    }
+    setSaving(true);
+    try {
+      await updateSellerProduct(product.id, {
+        ...(draft.category_id && { category_id: Number(draft.category_id) }),
+        name: draft.name.trim(), description: draft.description.trim(), price,
+        unit: draft.unit.trim(), stock, origin: draft.origin.trim(), region: draft.region.trim() || null,
+        harvest_date: draft.harvest_date || null, certification: draft.certification.trim() || null,
+        storage_condition: draft.storage_condition.trim(),
+      });
+      await onSaved();
+      toast({ title: "Đã cập nhật sản phẩm" });
+      setOpen(false);
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "Vui lòng thử lại.";
+      setError(message);
+      toast({ title: "Không thể cập nhật sản phẩm", description: message, variant: "destructive" });
+    } finally { setSaving(false); }
+  }
+
+  const field = (key: keyof typeof draft, label: string, type = "text") => (
+    <label className="block space-y-1 text-sm" key={key}>
+      <span className="font-medium text-stone-700">{label}</span>
+      <Input type={type} value={draft[key]} disabled={saving}
+        onChange={event => setDraft(current => ({ ...current, [key]: event.target.value }))} />
+    </label>
+  );
+
+  return <>
+    <Button size="sm" variant="outline" className="h-8 min-w-0 px-1.5 text-xs" onClick={() => { setError(""); setOpen(true); }}>
+      <Pencil className="mr-1 size-3.5" /> Sửa
+    </Button>
+    <Dialog open={open} onOpenChange={value => { if (!saving) setOpen(value); }}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Chỉnh sửa sản phẩm</DialogTitle>
+          <DialogDescription>Cập nhật thông tin, giá và tồn kho của sản phẩm này.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={event => void save(event)} className="space-y-4">
+          {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+          {(product.product_food_safety_status === "verified" || product.product_food_safety_status === "pending") && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+            Khi sửa thông tin liên quan đến an toàn hoặc nguồn gốc, hãy tải lại minh chứng ATTP khớp với thông tin mới; sản phẩm tạm ẩn cho đến khi gửi hồ sơ mới.
+          </p>}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block space-y-1 text-sm sm:col-span-2">
+              <span className="font-medium text-stone-700">Tên sản phẩm</span>
+              <Input value={draft.name} disabled={saving} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} />
+            </label>
+            <label className="block space-y-1 text-sm">
+              <span className="font-medium text-stone-700">Danh mục</span>
+              <select className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm" value={draft.category_id} disabled={saving}
+                onChange={event => setDraft(current => ({ ...current, category_id: event.target.value }))}>
+                <option value="">Giữ danh mục hiện tại</option>
+                {categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}
+              </select>
+            </label>
+            {field("unit", "Đơn vị tính")}
+            {field("price", "Giá bán (₫)", "number")}
+            {field("stock", "Tồn kho", "number")}
+            {field("origin", "Nguồn gốc")}
+            {field("region", "Vùng trồng")}
+            {field("harvest_date", "Ngày thu hoạch", "date")}
+            {field("certification", "Chứng nhận khai báo")}
+            {field("storage_condition", "Điều kiện bảo quản")}
+            <label className="block space-y-1 text-sm sm:col-span-2">
+              <span className="font-medium text-stone-700">Mô tả</span>
+              <Textarea className="min-h-24" value={draft.description} disabled={saving}
+                onChange={event => setDraft(current => ({ ...current, description: event.target.value }))} />
+            </label>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>Hủy</Button>
+            <Button type="submit" disabled={saving}>{saving ? "Đang lưu…" : "Lưu thay đổi"}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  </>;
 }
 
 // ============================================
@@ -214,12 +361,12 @@ export function SellerBatchesPage() {
     try {
       const [productRows, batchRows] = await Promise.all([getMyProducts(), getSellerBatches()]);
       setProducts(productRows); setBatches(batchRows);
-      setDraft(current => ({ ...current, product_id: current.product_id || String(productRows.find(product => product.is_active && product.product_food_safety_status === "verified")?.id || "") }));
+      setDraft(current => ({ ...current, product_id: current.product_id || String(productRows.find(product => product.is_active && ["pending", "verified"].includes(product.product_food_safety_status || ""))?.id || "") }));
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Không tải được dữ liệu lô hàng."); }
     finally { setLoading(false); }
   };
   useEffect(() => { void load(); }, []);
-  const saleableProducts = products.filter(product => product.is_active && !product.variant_parent_id && product.product_food_safety_status === "verified");
+  const saleableProducts = products.filter(product => product.is_active && !product.variant_parent_id && ["pending", "verified"].includes(product.product_food_safety_status || ""));
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault(); if (busy) return;
     setBusy(true); setError("");
@@ -422,6 +569,10 @@ function SellerProductActions({ product, options, reload }: { product: ApiProduc
           setDraft({ label: option.variant_label ?? "", unit: option.unit, price: String(option.price), stock: String(option.stock) });
         }}>Sửa</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void action(() => archiveProduct(option.id), true)}>Ẩn</Button>
+        <Button size="sm" variant="ghost" className="text-red-700" disabled={busy} onClick={() => {
+          if (window.confirm(`Xóa quy cách “${option.variant_label}”? Các quy cách đã có đơn hàng hoặc đánh giá sẽ được giữ lại.`))
+            void action(() => deleteSellerProduct(option.id), true);
+        }}>Xóa</Button>
       </div>
     </div>)}
     <form className="mt-2 space-y-2" onSubmit={event => {

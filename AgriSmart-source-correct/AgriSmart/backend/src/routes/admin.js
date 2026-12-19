@@ -114,7 +114,6 @@ router.get('/operations-queue', asyncHandler(async (req, res) => {
   const [[queue]] = await pool.query(`SELECT
     (SELECT COUNT(*) FROM seller_profiles WHERE status = 'pending') AS seller_apps,
     (SELECT COUNT(*) FROM seller_food_safety_certificates WHERE status = 'pending') AS food_safety_certs,
-    (SELECT COUNT(*) FROM product_food_safety_certificates WHERE status = 'pending') AS product_food_safety_certs,
     (SELECT COUNT(*) FROM product_batches WHERE status = 'pending' AND is_legacy = FALSE) AS product_batches_pending,
     (SELECT COUNT(*) FROM orders WHERE status = 'pending') AS pending_orders,
     (SELECT COUNT(*) FROM orders WHERE status = 'pending' AND payment_method = 'banking'
@@ -525,58 +524,6 @@ router.get('/product-food-safety-certificates/:id/file', asyncHandler(async (req
     .send(certificate.file_data);
 }));
 
-router.patch('/product-food-safety-certificates/:id/status', asyncHandler(async (req, res) => {
-  const id = positiveInt(req.params.id, 'certificate_id');
-  const status = String(req.body.status || '');
-  const note = typeof req.body.note === 'string' ? req.body.note.trim() : '';
-  if (!['verified', 'rejected'].includes(status)) throw new AppError(400, 'Chọn xác minh hoặc từ chối minh chứng.');
-  if (status === 'rejected' && note.length < 3) throw new AppError(400, 'Nhập lý do từ chối (ít nhất 3 ký tự).');
-  if (note.length > 1000) throw new AppError(400, 'Ghi chú tối đa 1000 ký tự.');
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-    const [[certificate]] = await conn.query(
-      `SELECT c.id, c.product_id, c.seller_id, p.name product_name, p.category_id product_category_id, p.unit product_unit,
-              p.description product_description, p.origin product_origin, p.region product_region,
-              DATE_FORMAT(p.harvest_date, '%Y-%m-%d') product_harvest_date,
-              p.storage_condition product_storage_condition, sp.farm_name
-       FROM product_food_safety_certificates c JOIN products p ON p.id = c.product_id
-       LEFT JOIN seller_profiles sp ON sp.user_id = c.seller_id WHERE c.id = ? FOR UPDATE`, [id],
-    );
-    if (!certificate) throw new AppError(404, 'Không tìm thấy minh chứng ATTP.');
-    if (status === 'verified') {
-      const harvestDate = String(certificate.product_harvest_date || '');
-      const validHarvestDate = /^\d{4}-\d{2}-\d{2}$/.test(harvestDate)
-        && harvestDate <= new Date().toISOString().slice(0, 10);
-      if (String(certificate.product_name || '').trim().length < 2 || !certificate.product_category_id
-        || String(certificate.product_unit || '').trim().length < 1
-        || String(certificate.product_description || '').trim().length < 10
-        || String(certificate.product_origin || '').trim().length < 2 || String(certificate.product_region || '').trim().length < 2
-        || !validHarvestDate || String(certificate.product_storage_condition || '').trim().length < 3) {
-        throw new AppError(409, 'Chưa thể duyệt: người bán cần hoàn thiện tên, danh mục, đơn vị, mô tả, nguồn gốc, khu vực, ngày thu hoạch và điều kiện bảo quản.');
-      }
-    }
-    await conn.query(
-      `UPDATE product_food_safety_certificates SET status = ?, review_note = ?, reviewed_by = ?, reviewed_at = NOW() WHERE id = ?`,
-      [status, note || null, req.user.id, id],
-    );
-    await notifyUser(conn, certificate.seller_id, {
-      type: status === 'verified' ? 'product_food_safety_verified' : 'product_food_safety_rejected',
-      title: status === 'verified' ? 'Minh chứng ATTP sản phẩm đã được xác minh' : 'Minh chứng ATTP sản phẩm cần cập nhật',
-      message: `${certificate.product_name}${note ? ` · ${note}` : ''}`,
-    });
-    await recordAdminAudit(conn, req.user.id, `product_food_safety_${status}`, 'product', certificate.product_id,
-      `${status === 'verified' ? 'Xác minh' : 'Từ chối'} minh chứng ATTP của “${certificate.product_name}” (${certificate.farm_name || 'gian hàng'}).${note ? ` Ghi chú: ${note}` : ''}`);
-    await conn.commit();
-    res.json({ id, product_id: certificate.product_id, status, review_note: note || null });
-  } catch (error) {
-    await conn.rollback();
-    throw error;
-  } finally {
-    conn.release();
-  }
-}));
-
 router.get('/product-batches', asyncHandler(async (req, res) => {
   const status = String(req.query.status || 'pending');
   if (!['pending', 'approved', 'rejected', 'recalled', 'expired', 'all'].includes(status)) {
@@ -622,8 +569,8 @@ router.patch('/product-batches/:id/status', asyncHandler(async (req, res) => {
     if (!batch || batch.is_legacy) throw new AppError(404, 'Không tìm thấy lô cần duyệt.');
     if (status === 'approved') {
       if (batch.status !== 'pending') throw new AppError(409, 'Chỉ duyệt lô đang chờ xem xét.');
-      if (product.seller_id && (product.food_safety_status !== 'verified' || product.seller_status !== 'approved')) {
-        throw new AppError(409, 'Chỉ duyệt lô khi gian hàng và minh chứng ATTP của sản phẩm đã được xác minh.');
+      if (product.seller_id && (!['pending', 'verified'].includes(product.food_safety_status) || product.seller_status !== 'approved')) {
+        throw new AppError(409, 'Chỉ duyệt lô khi gian hàng đã duyệt và người bán đã gửi minh chứng ATTP.');
       }
       if (batch.expiry_date && new Date(batch.expiry_date).toISOString().slice(0, 10) < new Date().toISOString().slice(0, 10)) {
         throw new AppError(409, 'Không thể duyệt lô đã hết hạn.');

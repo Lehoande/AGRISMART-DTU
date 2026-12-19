@@ -57,6 +57,42 @@ router.get('/products', asyncHandler(async (req, res) => {
   res.json(rows);
 }));
 
+router.delete('/products/:id', asyncHandler(async (req, res) => {
+  const id = positiveInt(req.params.id, 'product_id');
+  const conn = await pool.getConnection();
+  let deletedIds = [];
+  let photoKeys = [];
+  try {
+    await conn.beginTransaction();
+    const [[product]] = await conn.query(
+      'SELECT id, variant_parent_id FROM products WHERE id = ? AND seller_id = ? FOR UPDATE', [id, req.user.id],
+    );
+    if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm trong gian hàng của bạn.');
+    const [rows] = product.variant_parent_id
+      ? [[product]]
+      : await conn.query('SELECT id FROM products WHERE seller_id = ? AND (id = ? OR variant_parent_id = ?) FOR UPDATE', [req.user.id, id, id]);
+    deletedIds = rows.map(row => Number(row.id));
+    const [orderRows] = await conn.query('SELECT 1 FROM order_items WHERE product_id IN (?) LIMIT 1', [deletedIds]);
+    if (orderRows.length) throw new AppError(409, 'Không thể xóa vì sản phẩm đã phát sinh đơn hàng; hãy ẩn sản phẩm để giữ lịch sử giao dịch.');
+    const [reviewRows] = await conn.query('SELECT 1 FROM reviews WHERE product_id IN (?) LIMIT 1', [deletedIds]);
+    if (reviewRows.length) throw new AppError(409, 'Không thể xóa vì sản phẩm đã có đánh giá; hãy ẩn sản phẩm để giữ lịch sử.');
+    const [photos] = await conn.query('SELECT storage_key FROM product_photos WHERE product_id IN (?) AND storage_key IS NOT NULL', [deletedIds]);
+    photoKeys = photos.map(row => row.storage_key).filter(Boolean);
+    await conn.query('DELETE FROM products WHERE id IN (?) AND seller_id = ?', [deletedIds, req.user.id]);
+    await conn.commit();
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    conn.release();
+  }
+  await Promise.allSettled([
+    ...photoKeys.map(key => deleteStoredObject(key)),
+    ...deletedIds.map(productId => removeProductVideoFiles(productId)),
+  ]);
+  res.json({ message: deletedIds.length > 1 ? 'Đã xóa sản phẩm và các quy cách đi kèm.' : 'Đã xóa sản phẩm.' });
+}));
+
 router.get('/batches', asyncHandler(async (req, res) => {
   const [rows] = await pool.query(
     `SELECT b.id, b.batch_code, b.product_id, p.name AS product_name, p.unit, p.image_url,
@@ -95,7 +131,7 @@ router.post('/batches', asyncHandler(async (req, res) => {
      FROM products p WHERE p.id = ? AND p.seller_id = ? AND p.is_active = 1`, [productId, req.user.id],
   );
   if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm đang hoạt động trong gian hàng của bạn.');
-  if (product.food_safety_status !== 'verified') throw new AppError(409, 'Sản phẩm cần được xác minh ATTP trước khi tạo lô để bán.');
+  if (!['pending', 'verified'].includes(product.food_safety_status)) throw new AppError(409, 'Cần gửi minh chứng ATTP cho sản phẩm trước khi tạo lô để bán.');
 
   const batchCode = `BATCH-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
   const [inserted] = await pool.query(

@@ -259,7 +259,7 @@ export function SellerAddProductPage() {
         toast({ title: "Sản phẩm đã lưu, còn tệp chưa tải được", description: failed.join(" · "), variant: "destructive" });
         return;
       }
-      toast({ title: "Đã tải tệp lên sản phẩm", description: "Minh chứng ATTP đang chờ quản trị viên xem xét." });
+      toast({ title: "Đã tải tệp lên sản phẩm", description: "Hồ sơ ATTP đã được gửi; sản phẩm sẽ hiển thị khi thông tin bắt buộc đầy đủ." });
       navigate("seller-products");
     } finally { setIsSaving(false); }
   };
@@ -268,7 +268,7 @@ export function SellerAddProductPage() {
     e.preventDefault();
     if (savedProductId !== null) { await retryProductAttachments(); return; }
     if (!certificateFile) {
-      setMediaError("Cần tải minh chứng ATTP trước khi đăng bán. Sản phẩm chỉ hiển thị sau khi quản trị viên xác minh.");
+      setMediaError("Cần tải minh chứng ATTP trước khi đăng bán.");
       toast({ title: "Thiếu minh chứng ATTP", description: "Chọn giấy chứng nhận hoặc tài liệu ATTP của sản phẩm trước khi lưu.", variant: "destructive" });
       return;
     }
@@ -302,7 +302,7 @@ export function SellerAddProductPage() {
         toast({ title: "Sản phẩm đã lưu, còn tệp chưa tải được", description: failed.join(" · "), variant: "destructive" });
         return;
       }
-      toast({ title: "Đã gửi sản phẩm xét duyệt", description: "Sản phẩm đang ẩn khỏi người mua cho đến khi quản trị viên xác minh minh chứng ATTP." });
+      toast({ title: "Đã đăng sản phẩm", description: "Sản phẩm có thể lên sàn vì bạn đã khai báo thông tin và gửi minh chứng ATTP." });
       navigate("seller-products");
     } catch (error) {
       toast({ title: "Không thể lưu sản phẩm", description: error instanceof Error ? error.message : "Vui lòng thử lại.", variant: "destructive" });
@@ -315,7 +315,7 @@ export function SellerAddProductPage() {
         <div className="mb-6">
           <h1 className="text-2xl font-bold mb-1">Đăng bán nông sản</h1>
           <p className="text-sm text-stone-500">
-            Khai báo đầy đủ thông tin, ảnh và hồ sơ ATTP. Sản phẩm chỉ được hiển thị sau khi Admin xác minh hồ sơ.
+            Khai báo đầy đủ thông tin, ảnh và gửi hồ sơ ATTP. Sản phẩm sẽ lên sàn sau khi có hồ sơ; Admin vẫn có quyền giám sát và tạm ẩn mặt hàng vi phạm.
           </p>
         </div>
 
@@ -409,7 +409,7 @@ export function SellerAddProductPage() {
                 <h2 className="text-lg font-bold">Minh chứng ATTP của sản phẩm *</h2>
                 <Badge className="border-amber-200 bg-amber-50 text-amber-800" variant="outline">Bắt buộc để đăng bán</Badge>
               </div>
-              <p className="mb-3 text-sm text-stone-600">Đính kèm giấy chứng nhận hoặc căn cứ ATTP hợp lệ của mặt hàng. Admin sẽ kiểm tra hồ sơ và thông tin sản phẩm; mặt hàng được giữ ẩn khỏi người mua đến khi được xác minh. Chấp nhận PDF, JPG, PNG, WebP, tối đa 5 MB.</p>
+              <p className="mb-3 text-sm text-stone-600">Đính kèm giấy chứng nhận hoặc căn cứ ATTP hợp lệ của mặt hàng. Sản phẩm chỉ lên sàn khi đã gửi hồ sơ này và khai báo đủ thông tin bắt buộc. Admin vẫn có thể giám sát và tạm ẩn mặt hàng vi phạm. Chấp nhận PDF, JPG, PNG, WebP, tối đa 5 MB.</p>
               <label htmlFor="product-food-safety-certificate" className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-green-200 bg-green-50 px-4 text-sm font-semibold text-green-900 hover:bg-green-100">
                 <Upload className="size-4" />{certificateFile ? "Chọn tệp khác" : "Tải minh chứng ATTP"}
               </label>

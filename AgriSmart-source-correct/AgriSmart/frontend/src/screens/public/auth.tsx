@@ -25,6 +25,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
 import { useNav } from "@/lib/nav-store";
 import { sellerAgreementSections } from "@/lib/seller-agreement";
+import vietnamBanks from "@/lib/vietnam-banks.json";
 import { SellerContractDocument } from "@/components/agri/seller-contract-document";
 import { BuyerContractDocument } from "@/components/agri/buyer-contract-document";
 import { confirmWebRecovery, requestWebRecovery, getAuthToken, getMyProfile, loginApi, logoutApi, onboardSellerApi, registerApi, registerSellerApi, verifyLoginTwoFactor, type SellerFoodSafetyRegistrationSubmission } from "@/lib/api-client";
@@ -112,13 +113,13 @@ export function LoginPage() {
           {loginError && <p role="alert" className="text-sm text-red-600 bg-red-50 rounded-lg p-3">{loginError}</p>}
           {!challengeToken && <>
           <div>
-            <Label htmlFor="email">Email hoặc số điện thoại Seller</Label>
+            <Label htmlFor="email">Email hoặc số điện thoại</Label>
             <div className="relative mt-1">
               <Mail className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-stone-400" />
               <Input
                 id="email"
                 type="text" autoComplete="username"
-                placeholder="Email hoặc số điện thoại Seller"
+                placeholder="Email hoặc số điện thoại"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="pl-10 h-11"
@@ -402,6 +403,7 @@ export function SellerSignupPage() {
   const [idCardBack, setIdCardBack] = useState<string | null>(null);
   const [bankAccountName, setBankAccountName] = useState("");
   const [bankName, setBankName] = useState("");
+  const [otherBank, setOtherBank] = useState(false);
   const [bankAccountNo, setBankAccountNo] = useState("");
   const [taxId, setTaxId] = useState("");
   const [foodSafetyKind, setFoodSafetyKind] = useState<"certificate" | "exemption">("certificate");
@@ -447,6 +449,7 @@ export function SellerSignupPage() {
       setIdCardBack(d.id_card_back_url || null);
       setBankAccountName(d.bank_account_name || "");
       setBankName(d.bank_name || "");
+      setOtherBank(Boolean(d.bank_name && !vietnamBanks.some((bank) => bank.shortName === d.bank_name)));
       setBankAccountNo(d.bank_account_no || "");
       setTaxId(d.tax_id || "");
       if (d.food_safety) {
@@ -856,14 +859,34 @@ export function SellerSignupPage() {
                     />
                   </div>
                   <div>
-                    <Label className="text-xs font-semibold text-stone-800">Tên ngân hàng *</Label>
-                    <Input
-                      value={bankName}
-                      onChange={(e) => setBankName(e.target.value)}
-                      placeholder="Vietcombank / MB Bank / BIDV..."
-                      className="h-11 mt-1 bg-white"
+                    <Label htmlFor="seller-bank-name" className="text-xs font-semibold text-stone-800">Ngân hàng *</Label>
+                    <select
+                      id="seller-bank-name"
+                      value={otherBank ? "__other__" : bankName}
+                      onChange={(event) => {
+                        if (event.target.value === "__other__") {
+                          setOtherBank(true);
+                          setBankName((current) => vietnamBanks.some((bank) => bank.shortName === current) ? "" : current);
+                        } else {
+                          setOtherBank(false);
+                          setBankName(event.target.value);
+                        }
+                      }}
+                      className="mt-1 h-11 w-full rounded-md border border-stone-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
                       required
-                    />
+                    >
+                      <option value="">Chọn ngân hàng</option>
+                      {vietnamBanks.map((bank) => <option key={bank.code} value={bank.shortName}>{bank.shortName} — {bank.name}</option>)}
+                      <option value="__other__">Ngân hàng khác</option>
+                    </select>
+                    {otherBank && <Input
+                      aria-label="Tên ngân hàng khác"
+                      value={bankName}
+                      onChange={(event) => setBankName(event.target.value)}
+                      placeholder="Nhập tên ngân hàng"
+                      className="mt-2 h-11 bg-white"
+                      required
+                    />}
                   </div>
                   <div>
                     <Label className="text-xs font-semibold text-stone-800">Số tài khoản ngân hàng *</Label>

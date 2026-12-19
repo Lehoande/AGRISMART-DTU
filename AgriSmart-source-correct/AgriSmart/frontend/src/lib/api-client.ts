@@ -694,18 +694,16 @@ export function getAdminProductFoodSafetyCertificates(status: "pending" | "verif
   return apiRequest<AdminProductFoodSafetyCertificate[]>(`/admin/product-food-safety-certificates?status=${status}`);
 }
 
-export function decideAdminProductFoodSafetyCertificate(id: number, status: "verified" | "rejected", note?: string) {
-  return apiRequest<{ id: number; product_id: number; status: FoodSafetyStatus; review_note: string | null }>(
-    `/admin/product-food-safety-certificates/${id}/status`, { method: "PATCH", body: JSON.stringify({ status, note }) },
-  );
-}
-
 export function fetchAdminProductFoodSafetyCertificateBlob(id: number) {
   return fetchAuthorizedBlob(`/admin/product-food-safety-certificates/${id}/file`);
 }
 
 export function archiveProduct(productId: number) {
   return apiRequest<{ message: string }>(`/products/${productId}`, { method: 'DELETE' });
+}
+
+export function deleteSellerProduct(productId: number) {
+  return apiRequest<{ message: string }>(`/seller/products/${productId}`, { method: 'DELETE' });
 }
 
 export function getSellerSummary() {
@@ -1043,7 +1041,24 @@ export function changeSellerVariant(id: number, draft: { unit: string; price: nu
   return apiRequest(`/products/${id}`, { method: "PATCH", body: JSON.stringify(draft) });
 }
 
-export function updateSellerProduct(id: number, draft: { price?: number; stock?: number; low_stock_threshold?: number }) {
+export type SellerProductUpdate = {
+  category_id?: number;
+  name?: string;
+  description?: string;
+  price?: number;
+  unit?: string;
+  stock?: number;
+  origin?: string;
+  certification?: string | null;
+  region?: string | null;
+  harvest_date?: string | null;
+  storage_condition?: string | null;
+  image_url?: string | null;
+  video_url?: string | null;
+  low_stock_threshold?: number;
+};
+
+export function updateSellerProduct(id: number, draft: SellerProductUpdate) {
   return apiRequest<{ message: string }>(`/products/${id}`, { method: "PATCH", body: JSON.stringify(draft) });
 }
 
@@ -1128,7 +1143,7 @@ export function confirmWebPhoneOtp(challenge: string, code: string) {
 
 
 export type AdminQueue = {
-  seller_apps: number; food_safety_certs?: number; product_food_safety_certs?: number; product_batches_pending?: number; pending_orders: number; bank_claims: number; complaints: number; low_stock: number;
+  seller_apps: number; food_safety_certs?: number; product_batches_pending?: number; pending_orders: number; bank_claims: number; complaints: number; low_stock: number;
   sepay_pending?: number; prepared_payouts?: number;
 };
 export function getAdminOperationsQueue() { return apiRequest<AdminQueue>("/admin/operations-queue"); }

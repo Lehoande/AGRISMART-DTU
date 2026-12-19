@@ -288,7 +288,7 @@ export function BuyerProductDetailPage() {
               )}
               {row?.product_food_safety_status === "pending" && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-                  Minh chứng ATTP sản phẩm: Đang xem xét
+                  Người bán đã gửi minh chứng ATTP
                 </span>
               )}
             </div>
