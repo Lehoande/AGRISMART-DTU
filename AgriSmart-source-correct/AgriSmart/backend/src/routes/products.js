@@ -279,9 +279,27 @@ router.get('/:id', asyncHandler(async (req, res) => {
 async function generateNextProductCode(conn) {
   await conn.query('INSERT IGNORE INTO product_code_seq (id, next_val) VALUES (1, 1)');
   const [[seq]] = await conn.query('SELECT next_val FROM product_code_seq WHERE id = 1 FOR UPDATE');
-  const nextNum = Number(seq?.next_val || 1);
+  let nextNum = Number(seq?.next_val || 1);
+  let code = `AGRI-${String(nextNum).padStart(6, '0')}`;
+  // Guard against sequence drift if codes already exist in products.
+  while ((await conn.query('SELECT 1 FROM products WHERE traceability_code = ? LIMIT 1', [code]))[0].length > 0) {
+    nextNum += 1;
+    code = `AGRI-${String(nextNum).padStart(6, '0')}`;
+  }
   await conn.query('UPDATE product_code_seq SET next_val = ? WHERE id = 1', [nextNum + 1]);
-  return `AGRI-${String(nextNum).padStart(6, '0')}`;
+  return code;
+}
+
+async function ensureUniqueSlug(conn, baseSlug) {
+  const cleanBase = (baseSlug || `san-pham-${Date.now()}`).slice(0, 180);
+  let candidate = cleanBase;
+  let suffix = 2;
+  while ((await conn.query('SELECT 1 FROM products WHERE slug = ? LIMIT 1', [candidate]))[0].length > 0) {
+    const tail = `-${suffix}`;
+    candidate = `${cleanBase.slice(0, 200 - tail.length)}${tail}`;
+    suffix += 1;
+  }
+  return candidate;
 }
 
 router.post('/', auth(), allowRoles('seller', 'admin', 'manager'), requireApprovedSeller, asyncHandler(async (req, res) => {
@@ -344,6 +362,7 @@ router.post('/', auth(), allowRoles('seller', 'admin', 'manager'), requireApprov
     for (const photo of photoBuffers) storedPhotoKeys.push(await writePrivateFile(photo));
     await conn.beginTransaction();
     const productCode = await generateNextProductCode(conn);
+    const uniqueSlug = await ensureUniqueSlug(conn, slug);
     const farmerName = sellerId
       ? (await conn.query('SELECT farm_name FROM seller_profiles WHERE user_id = ?', [sellerId]))[0][0]?.farm_name || req.user.name
       : String(p.farmer_name || '').trim();
@@ -351,7 +370,7 @@ router.post('/', auth(), allowRoles('seller', 'admin', 'manager'), requireApprov
       `INSERT INTO products(category_id,name,slug,description,price,unit,stock,origin,farmer_name,image_url,
         traceability_code,seller_id,certification,region,harvest_date,storage_condition,video_url)
        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [p.category_id || null, name, slug, String(p.description || '').slice(0, 5000), price,
+      [p.category_id || null, name, uniqueSlug, String(p.description || '').slice(0, 5000), price,
         String(p.unit || 'kg').slice(0, 40), stock, String(p.origin || '').slice(0, 160), farmerName,
         String(p.image_url || '').slice(0, 2000), productCode, sellerId,
         p.certification || null, p.region || null, p.harvest_date || null, p.storage_condition || null, validateVideoUrl(p.video_url)],

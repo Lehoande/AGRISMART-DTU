@@ -166,7 +166,11 @@ export function AIChatWidget() {
     setLoading(true);
 
     try {
-      const response = await askBuyerAi(query, []);
+      const history = messages
+        .filter((m) => m.id !== "welcome")
+        .slice(-10)
+        .map((m) => ({ sender: m.sender, text: m.text }));
+      const response = await askBuyerAi(query, [], history);
       const aiMsg: ChatMessage = {
         id: "ai-" + Date.now(),
         sender: "ai",
@@ -187,7 +191,7 @@ export function AIChatWidget() {
         fallbackText = "Xin lỗi bạn! Mình là AgriSmart AI, trợ lý chuyên hỗ trợ mua bán và tư vấn nông sản trên website AgriSmart. Mình chỉ có thể hỗ trợ các câu hỏi liên quan đến sản phẩm, giá bán, nguồn gốc, tồn kho, đặt hàng và vận chuyển nông sản. Bạn cần mình tư vấn sản phẩm nào không?";
       } else if (lower.includes("ship") || lower.includes("vận chuyển") || lower.includes("giao hàng")) {
         fallbackText = "Chính sách giao hàng của AgriSmart:\n• **Phí ship tiêu chuẩn:** 25.000 ₫ toàn quốc (hỗ trợ 34 tỉnh/thành phố).\n• **Miễn phí vận chuyển:** Cho đơn hàng từ 250.000 ₫ trở lên. 🚚";
-      } else if (lower.includes("thanh toán") || lower.includes("tiền")) {
+      } else if (lower.includes("thanh toán") || lower.includes("vietqr") || lower.includes("cod")) {
         fallbackText = "AgriSmart hỗ trợ 2 phương thức thanh toán an toàn:\n1. Thanh toán khi nhận hàng (COD).\n2. Chuyển khoản ngân hàng qua mã VietQR tự động.";
       } else if (/(đánh giá|đáng giá|review|xếp hạng|rating)/i.test(lower)) {
         try {
@@ -208,14 +212,8 @@ export function AIChatWidget() {
         } catch {
           fallbackText = "Mình chưa lấy được dữ liệu đánh giá sản phẩm lúc này. Bạn thử gửi lại sau nhé.";
         }
-      } else if (lower.includes("rau") || lower.includes("cải")) {
-        fallbackText = "Hiện sàn đang mở bán **Rau cải xanh hữu cơ** từ Đà Lạt (28.000 ₫/kg), thu hoạch tươi trong ngày, còn tồn 80 kg. Bạn có thể thêm vào giỏ hàng ngay nhé! 🥬";
-      } else if (lower.includes("cam") || lower.includes("trái cây") || lower.includes("chuối")) {
-        fallbackText = "Trái cây nổi bật trên sàn gồm:\n• **Cam sành miền Tây**: 35.000 ₫/kg (Vĩnh Long, mọng nước, còn 120 kg)\n• **Chuối cau tươi**: 22.000 ₫/kg (Quảng Nam, chín tự nhiên, còn 90 kg) 🍊";
-      } else if (lower.includes("gạo") || lower.includes("cơm")) {
-        fallbackText = "AgriSmart có **Gạo ST chất lượng cao** từ Sóc Trăng, giá 32.000 ₫/kg, hạt dài, thơm dẻo, còn tồn 200 kg. 🍚";
       } else {
-        fallbackText = "Dạ, mình đã ghi nhận câu hỏi của bạn. Hiện hệ thống đang kết nối dữ liệu sản phẩm, bạn có thể xem các mặt hàng tại danh mục Sản phẩm hoặc cho mình biết bạn muốn tìm loại nông sản nào nhé! 🌱";
+        fallbackText = "Hiện hệ thống chưa thể kết nối để kiểm tra dữ liệu sản phẩm trực tiếp từ kho tại thời điểm này. Bạn vui lòng thử hỏi lại sau ít phút hoặc xem trực tiếp tại mục **Sản phẩm** trên website nhé! 🌱";
       }
 
       const aiMsg: ChatMessage = {

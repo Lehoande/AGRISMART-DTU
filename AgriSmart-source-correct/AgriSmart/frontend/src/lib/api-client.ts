@@ -449,9 +449,13 @@ export function getRecommendations(categoryId?: number) {
   return apiRequest<{ strategy?: string; explanation?: string; items?: Array<{ id: number; name: string; price: number; unit: string; stock: number; origin: string | null; image_url: string | null; reason?: string }> }>(`/recommendations${query}`);
 }
 
-export function askBuyerAi(question: string, productIds: number[]) {
+export function askBuyerAi(
+  question: string,
+  productIds: number[],
+  history?: Array<{ sender: "ai" | "user"; text: string }>,
+) {
   return request<{ text: string; model: string; disclaimer: string }>('/ai/buyer-answer', {
-    method: 'POST', body: JSON.stringify({ question, productIds }),
+    method: 'POST', body: JSON.stringify({ question, productIds, history }),
   });
 }
 

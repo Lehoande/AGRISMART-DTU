@@ -483,7 +483,7 @@ export function SellerSignupPage() {
     setSignupError("");
     const data = new FormData(event.currentTarget);
     const phone = String(data.get("phone") || "").trim();
-    if (!validSignupPhone(phone)) {
+    if (!isExistingCustomer && !validSignupPhone(phone)) {
       setSignupError(signupPhoneError);
       return;
     }

@@ -8,11 +8,22 @@ const { encryptSensitive, isEncryptedSensitive, encryptBuffer } = require('./lib
 
 (async () => {
   const db = process.env.DB_NAME || 'agrismart';
-  const conn = await mysql.createConnection({
+  const connectDb = () => mysql.createConnection({
     ...getMysqlConnectionOptions(),
     database: db,
     multipleStatements: true,
   });
+  let conn = await connectDb();
+  try {
+    const [[pkt]] = await conn.query('SELECT @@max_allowed_packet AS max_pkt');
+    if (Number(pkt?.max_pkt || 0) < 16777216) {
+      await conn.query('SET GLOBAL max_allowed_packet = 16777216');
+      await conn.end();
+      conn = await connectDb();
+    }
+  } catch {
+    // Cloud MySQL users without SUPER privilege already have larger packet limits.
+  }
   const hasColumn = async (t, c) => (await conn.query(
     'SELECT 1 FROM information_schema.columns WHERE table_schema=? AND table_name=? AND column_name=?', [db, t, c]))[0].length > 0;
   const addColumn = async (t, c, ddl) => {
@@ -38,10 +49,10 @@ const { encryptSensitive, isEncryptedSensitive, encryptBuffer } = require('./lib
 
   try {
     await addColumn('users', 'public_id', 'CHAR(13) NULL');
-    await conn.query("UPDATE users SET public_id=CONCAT('AG-', HEX(RANDOM_BYTES(5))) WHERE public_id IS NULL");
+    await conn.query("UPDATE users SET public_id=CONCAT('AG-', UPPER(SUBSTRING(REPLACE(UUID(), '-', ''), 1, 10))) WHERE public_id IS NULL");
     const [publicIdIndex] = await conn.query("SHOW INDEX FROM users WHERE Key_name = 'uq_users_public_id'");
     if (!publicIdIndex.length) await conn.query('ALTER TABLE users ADD UNIQUE KEY uq_users_public_id (public_id)');
-    await conn.query("ALTER TABLE users MODIFY COLUMN public_id CHAR(13) NOT NULL DEFAULT (CONCAT('AG-', HEX(RANDOM_BYTES(5))))");
+    await conn.query("ALTER TABLE users MODIFY COLUMN public_id CHAR(13) NOT NULL DEFAULT (CONCAT('AG-', UPPER(SUBSTRING(REPLACE(UUID(), '-', ''), 1, 10))))");
     await addColumn('users', 'role_revision', 'INT UNSIGNED NOT NULL DEFAULT 0');
     await addColumn('users', 'is_active', 'BOOLEAN NOT NULL DEFAULT TRUE');
     await addColumn('users', 'deactivated_at', 'DATETIME NULL');

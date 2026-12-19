@@ -5,7 +5,20 @@ const configuredModel = () => {
   return process.env.GEMINI_MODEL || 'gemini-3.8-flash';
 };
 
-async function generateWithOpenAI({ prompt, systemInstruction, image, maxOutputTokens = 500 }) {
+function formatHistoryTranscript(history = []) {
+  if (!Array.isArray(history) || !history.length) return '';
+  const lines = history
+    .slice(-10)
+    .map((m) => {
+      const text = String(m?.text || '').trim().slice(0, 1000);
+      if (!text) return null;
+      return `${m?.sender === 'ai' ? 'Trợ lý AI' : 'Khách hàng'}: ${text}`;
+    })
+    .filter(Boolean);
+  return lines.length ? `Lịch sử hội thoại gần đây:\n${lines.join('\n')}\n\n` : '';
+}
+
+async function generateWithOpenAI({ prompt, systemInstruction, image, history = [], maxOutputTokens = 500 }) {
   const apiKey = String(process.env.OPENAI_API_KEY || '').trim();
   if (!apiKey) throw new AppError(503, 'Chưa cấu hình OpenAI API key.');
 
@@ -13,6 +26,16 @@ async function generateWithOpenAI({ prompt, systemInstruction, image, maxOutputT
   const messages = [];
   if (systemInstruction) {
     messages.push({ role: 'system', content: systemInstruction });
+  }
+  if (Array.isArray(history) && history.length) {
+    for (const item of history.slice(-10)) {
+      const content = String(item?.text || '').trim().slice(0, 1200);
+      if (!content) continue;
+      messages.push({
+        role: item?.sender === 'ai' ? 'assistant' : 'user',
+        content,
+      });
+    }
   }
   messages.push({
     role: 'user',
@@ -52,10 +75,11 @@ async function generateWithOpenAI({ prompt, systemInstruction, image, maxOutputT
   return { text, model, provider: 'openai' };
 }
 
-async function generateWithGemini({ prompt, systemInstruction, image, maxOutputTokens = 500 }) {
+async function generateWithGemini({ prompt, systemInstruction, image, history = [], maxOutputTokens = 500 }) {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) throw new AppError(503, 'Chưa cấu hình Gemini API key.');
 
+  const promptWithHistory = `${formatHistoryTranscript(history)}${prompt}`;
   const geminiModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
   let payload = {};
   let response;
@@ -67,9 +91,9 @@ async function generateWithGemini({ prompt, systemInstruction, image, maxOutputT
         body: JSON.stringify({
           model: geminiModel,
           input: image ? [
-            { type: 'text', text: prompt },
+            { type: 'text', text: promptWithHistory },
             { type: 'image', data: image.data, mime_type: image.mimeType },
-          ] : prompt,
+          ] : promptWithHistory,
           system_instruction: systemInstruction,
           generation_config: { max_output_tokens: maxOutputTokens },
         }),
@@ -104,21 +128,21 @@ async function generateWithGemini({ prompt, systemInstruction, image, maxOutputT
   return { text, model: geminiModel, provider: 'gemini' };
 }
 
-async function generateText({ prompt, systemInstruction, image, maxOutputTokens = 500 }) {
+async function generateText({ prompt, systemInstruction, image, history = [], maxOutputTokens = 500 }) {
   if (process.env.OPENAI_API_KEY) {
     try {
-      return await generateWithOpenAI({ prompt, systemInstruction, image, maxOutputTokens });
+      return await generateWithOpenAI({ prompt, systemInstruction, image, history, maxOutputTokens });
     } catch (openAiError) {
       console.warn('[AI:Provider] OpenAI ChatGPT error:', openAiError.message);
       if (process.env.GEMINI_API_KEY) {
         console.warn('[AI:Provider] Fallback sang Gemini...');
-        return await generateWithGemini({ prompt, systemInstruction, image, maxOutputTokens });
+        return await generateWithGemini({ prompt, systemInstruction, image, history, maxOutputTokens });
       }
       throw openAiError;
     }
   }
 
-  return await generateWithGemini({ prompt, systemInstruction, image, maxOutputTokens });
+  return await generateWithGemini({ prompt, systemInstruction, image, history, maxOutputTokens });
 }
 
 module.exports = { generateText, configuredModel, generateWithOpenAI, generateWithGemini };

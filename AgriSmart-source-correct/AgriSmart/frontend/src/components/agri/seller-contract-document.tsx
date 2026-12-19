@@ -73,10 +73,10 @@ export function SellerContractDocument({
 
         {/* Contract Title */}
         <div className="text-center my-6">
-          <h2 className="text-lg sm:text-xl font-extrabold uppercase text-stone-900 tracking-wide font-serif">
+          <h2 className="text-lg sm:text-xl font-extrabold uppercase text-stone-900 tracking-wide font-sans">
             HỢP ĐỒNG HỢP TÁC KINH DOANH VÀ CUNG ỨNG DỊCH VỤ SÀN THƯƠNG MẠI ĐIỆN TỬ
           </h2>
-          <p className="text-xs text-stone-600 font-mono mt-1 font-medium">
+          <p className="text-xs text-stone-600 mt-1 font-medium tabular-nums">
             Số: HĐ-AGRI/2026/S-ONLINE · Phiên bản điện tử số 2.0
           </p>
         </div>
@@ -174,14 +174,14 @@ export function SellerContractDocument({
               <h4 className="font-bold text-stone-900 text-xs sm:text-sm uppercase tracking-wide">
                 Điều {idx + 1}. {article.title}
               </h4>
-              <div className="space-y-1 pl-3 text-stone-700 text-xs sm:text-sm leading-relaxed">
+              <div className="space-y-1.5 pl-3 text-stone-700 text-xs sm:text-sm leading-relaxed">
                 {article.clauses.map((clause, cIdx) => (
-                  <p key={cIdx} className="relative pl-5">
-                    <span className="absolute left-0 top-0 font-medium text-stone-500">
+                  <div key={cIdx} className="flex items-start gap-2">
+                    <span className="font-medium text-stone-500 shrink-0 min-w-[2.25rem] tabular-nums">
                       {idx + 1}.{cIdx + 1}.
                     </span>
-                    {clause}
-                  </p>
+                    <p className="flex-1">{clause}</p>
+                  </div>
                 ))}
               </div>
             </div>

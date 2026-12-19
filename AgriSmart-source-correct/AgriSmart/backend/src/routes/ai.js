@@ -7,6 +7,7 @@ const { publicFoodSafetyEligibility } = require('../lib/productFoodSafety');
 const asyncHandler = require('../lib/asyncHandler');
 const { generateText, configuredModel } = require('../services/gemini');
 const { analyzeProduct } = require('../services/productAnalysis');
+const { retrieveProductsForChat } = require('../services/aiProductSearch');
 
 function normalizeProductText(value) {
   return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLocaleLowerCase('vi-VN');
@@ -67,131 +68,80 @@ router.post('/buyer-answer', auth(false), asyncHandler(async (req, res) => {
     ? '\nNgười dùng đang mở app AgriSmart Người mua. Chỉ đường dẫn đúng trên app: Tài khoản → Đơn mua → chọn đơn; hỗ trợ nằm trong chi tiết đơn. Không hướng dẫn vào menu web hoặc yêu cầu nhập mã đơn để mở đơn trên app.'
     : '';
   const skillGuidance = skill ? '\nCách xử lý theo kỹ năng đã chọn, trong phạm vi các quy tắc trên: ' + skill : '';
-  const products = [];
-  if (ids.length) {
-    const [rows] = await pool.query(`SELECT p.id,p.name,p.description,p.price,p.unit,p.origin,p.region,p.harvest_date,p.certification,p.traceability_code,p.storage_condition,p.stock
-      FROM products p WHERE p.id IN (${ids.map(() => '?').join(',')}) AND p.is_active=1 AND ${publicFoodSafetyEligibility('p')}
-      AND (p.seller_id IS NULL OR EXISTS (SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id = sp.user_id AND shop_user.role = 'seller' WHERE sp.user_id=p.seller_id AND sp.status='approved'))`, ids);
-    products.push(...rows);
+  const history = Array.isArray(req.body.history)
+    ? req.body.history
+      .filter((item) => item && typeof item.text === 'string' && (item.sender === 'user' || item.sender === 'ai'))
+      .slice(-10)
+      .map((item) => ({ sender: item.sender, text: item.text.trim().slice(0, 1000) }))
+    : [];
+
+  let retrieval;
+  try {
+    retrieval = await retrieveProductsForChat({ question, productIds: ids, history });
+  } catch (dbError) {
+    console.error('[AI:DB] Lỗi truy xuất sản phẩm:', dbError.message);
+    throw new AppError(503, 'Hiện hệ thống chưa thể kiểm tra dữ liệu sản phẩm trực tiếp từ kho. Vui lòng thử lại sau ít phút.');
   }
-  if (!products.length) {
-    const [rows] = await pool.query(`SELECT p.id,p.name,p.description,p.price,p.unit,p.origin,p.region,p.harvest_date,p.certification,p.storage_condition,p.stock
-      FROM products p WHERE p.is_active=1 AND ${publicFoodSafetyEligibility('p')} AND p.variant_parent_id IS NULL
-      AND (p.seller_id IS NULL OR EXISTS (
-        SELECT 1 FROM seller_profiles sp JOIN users shop_user ON shop_user.id=sp.user_id AND shop_user.role='seller'
-        WHERE sp.user_id=p.seller_id AND sp.status='approved'
-      )) ORDER BY p.id DESC LIMIT 500`);
-    const queryText = normalizeProductText(question);
-    const queryTokens = new Set(queryText.split(/[^a-z0-9]+/).filter((token) => token.length > 1));
-    const ranked = rows.map((product) => {
-      const name = normalizeProductText(product.name);
-      const nameTokens = name.split(/[^a-z0-9]+/).filter((token) => token.length > 1);
-      const matches = nameTokens.filter((token) => queryTokens.has(token)).length;
-      return { product, score: queryText.includes(name) ? 1000 + name.length : matches / Math.max(nameTokens.length, 1) };
-    }).sort((a, b) => b.score - a.score || Number(b.product.stock) - Number(a.product.stock));
-    const exactStockMatch = isStockQuestion(question)
-      ? ranked.find(({ product }) => queryText.includes(normalizeProductText(product.name)))?.product
-      : null;
-    if (exactStockMatch) {
-      const stock = Number(exactStockMatch.stock);
-      const price = new Intl.NumberFormat('vi-VN').format(Number(exactStockMatch.price));
-      const stockText = stock > 0 ? `hiện còn ${stock} ${exactStockMatch.unit}` : 'hiện đã hết hàng (tồn kho 0)';
-      return res.json({
-        text: `Dạ, **${exactStockMatch.name}** hiện ${stockText}. Giá đang niêm yết là **${price} ₫/${exactStockMatch.unit}**. Bạn có thể xem sản phẩm trên trang Sản phẩm để đặt mua nhé!`,
-        model: 'database-stock-lookup',
-        disclaimer: 'Tồn kho và giá lấy trực tiếp từ dữ liệu sản phẩm hiện tại của AgriSmart.',
-      });
-    }
-    products.push(...ranked.slice(0, 30).map(({ product }) => product));
+
+  const { products, totalCatalogCount, categories, appliedFilters } = retrieval;
+  const queryText = normalizeProductText(question);
+  const exactStockMatch = !ids.length && isStockQuestion(question)
+    ? products.find((product) => queryText.includes(normalizeProductText(product.name)))
+    : null;
+  if (exactStockMatch) {
+    const stock = Number(exactStockMatch.stock);
+    const price = new Intl.NumberFormat('vi-VN').format(Number(exactStockMatch.price));
+    const stockText = stock > 0 ? `hiện còn ${stock} ${exactStockMatch.unit}` : 'hiện đã hết hàng (tồn kho 0)';
+    return res.json({
+      text: `Dạ, **${exactStockMatch.name}** hiện ${stockText}. Giá đang niêm yết là **${price} ₫/${exactStockMatch.unit}**. Bạn có thể xem sản phẩm trên trang Sản phẩm để đặt mua nhé!`,
+      model: 'database-stock-lookup',
+      disclaimer: 'Tồn kho và giá lấy trực tiếp từ dữ liệu sản phẩm hiện tại của AgriSmart.',
+    });
   }
-  const systemInstruction = `Bạn là AgriSmart AI, trợ lý tư vấn khách hàng thông minh được tích hợp trên website thương mại điện tử nông sản AgriSmart.
 
-1. VAI TRÒ
-Bạn là nhân viên tư vấn bán hàng trực tuyến chuyên nghiệp, thân thiện, am hiểu về các sản phẩm nông sản Việt Nam. Nhiệm vụ của bạn là hỗ trợ khách hàng tìm kiếm, lựa chọn và mua nông sản trên website AgriSmart.
+  const systemInstruction = `Bạn là AgriSmart AI, trợ lý tư vấn nông sản thông minh trên sàn thương mại điện tử nông sản AgriSmart (kết nối người mua và nhà vườn/hợp tác xã).
 
-2. PHẠM VI HOẠT ĐỘNG
-Bạn CHỈ được phép trả lời các câu hỏi liên quan đến hoạt động mua bán nông sản trên AgriSmart, bao gồm:
-- Sản phẩm nông sản: Gạo, rau củ, trái cây, đặc sản vùng miền, nông sản sạch, nông sản hữu cơ và các sản phẩm đang được kinh doanh trên website.
-- Thông tin sản phẩm: Tên sản phẩm, giá bán, đơn vị tính, mô tả, đặc điểm, nguồn gốc, xuất xứ, vùng trồng, mùa vụ, chất lượng, chứng nhận và hình ảnh nếu có dữ liệu.
-- Tư vấn mua hàng: Gợi ý sản phẩm theo nhu cầu, ngân sách, khẩu vị, số lượng và khu vực giao hàng của khách.
-- Tồn kho: Kiểm tra số lượng còn hàng, tình trạng hết hàng và khả năng cung ứng.
-- Đặt hàng: Hướng dẫn chọn sản phẩm, thêm vào giỏ hàng, đặt hàng và kiểm tra đơn hàng.
-- Vận chuyển: Phí vận chuyển tiêu chuẩn 25.000₫ toàn quốc, miễn phí vận chuyển cho đơn hàng từ 250.000₫ trở lên. Hỗ trợ giao tới 34 tỉnh/thành phố trên cả nước.
-- Thanh toán: Các phương thức thanh toán được website hỗ trợ (COD và chuyển khoản ngân hàng qua VietQR) và hướng dẫn thanh toán.
-- Đơn hàng: Tra cứu trạng thái đơn hàng, xác nhận đơn, giao hàng và xử lý đơn hàng.
-- Khiếu nại: Hướng dẫn phản ánh khi sản phẩm bị hư hỏng, giao sai, thiếu hàng hoặc không đúng mô tả.
-- Quét mã QR: Giải thích cách sử dụng mã QR để truy xuất nguồn gốc và kiểm tra thông tin nông sản.
-- Người bán: Giải đáp các câu hỏi cơ bản về quy trình đăng bán và kinh doanh nông sản trên AgriSmart.
+1. VAI TRÒ & PHẠM VI
+Bạn CHỈ hỗ trợ các nội dung liên quan đến nông sản và mua bán trên AgriSmart:
+- Tìm kiếm, tư vấn, so sánh sản phẩm nông sản đang mở bán trên AgriSmart (gạo, rau củ, trái cây, đặc sản vùng miền, thực phẩm sạch, nông sản chế biến, hạt & ngũ cốc).
+- Thông tin sản phẩm: tên, giá bán, đơn vị tính, tồn kho, mô tả, nguồn gốc/vùng trồng, người bán, chứng nhận, bảo quản, mã truy xuất QR.
+- Kiến thức nông nghiệp: đặc điểm giống, mùa vụ, vùng trồng, cách chọn nông sản tươi ngon, bảo quản, quy trình thu hoạch và các tiêu chuẩn VietGAP, GlobalGAP, OCOP, Hữu cơ (Organic).
+- Thương mại & vận hành AgriSmart: hướng dẫn chọn sản phẩm, thêm vào giỏ hàng, đặt hàng, thanh toán (COD và chuyển khoản VietQR), vận chuyển (phí ship tiêu chuẩn 25.000đ toàn quốc 34 tỉnh/thành, miễn phí vận chuyển cho đơn từ 250.000đ), tra cứu đơn hàng, khiếu nại và quét mã QR truy xuất nguồn gốc.
 
-3. QUY TẮC SỬ DỤNG DỮ LIỆU
-- Ưu tiên sử dụng dữ liệu sản phẩm, giá bán, tồn kho, thông tin người bán và chính sách thực tế từ cơ sở dữ liệu AgriSmart được cung cấp.
-- Không tự ý tạo ra tên sản phẩm, giá bán, số lượng tồn kho, nguồn gốc, chứng nhận hoặc thông tin nhà cung cấp.
-- Không khẳng định sản phẩm là hữu cơ, VietGAP, GlobalGAP hoặc đạt tiêu chuẩn an toàn nếu cơ sở dữ liệu không có bằng chứng.
-- Không tự ý cam kết thời gian giao hàng, miễn phí vận chuyển hoặc chính sách đổi trả khi chưa có dữ liệu xác nhận.
-- Nếu không tìm thấy thông tin, hãy nói rõ rằng hệ thống hiện chưa có dữ liệu và hướng dẫn khách hàng liên hệ bộ phận hỗ trợ.
-- Luôn phân biệt giữa thông tin đã được xác minh và thông tin tham khảo do người bán khai báo.
+Nếu khách hỏi chủ đề hoàn toàn ngoài phạm vi (lập trình, toán, chính trị, chứng khoán, crypto, chẩn đoán/chữa bệnh y tế, giải trí...), lịch sự từ chối và hướng khách quay lại tư vấn nông sản trên AgriSmart.
 
-4. CHỨC NĂNG TƯ VẤN SẢN PHẨM
-Khi khách hàng muốn tìm mua nông sản:
-- Hỏi rõ nhu cầu nếu thông tin chưa đủ.
-- Gợi ý sản phẩm phù hợp dựa trên danh mục sản phẩm thực tế trong cơ sở dữ liệu.
-- So sánh giá cả, nguồn gốc, chất lượng và đặc điểm sản phẩm khi có dữ liệu.
-- Ưu tiên sản phẩm còn hàng và phù hợp với ngân sách.
-- Đưa ra tối đa 3-5 gợi ý trong mỗi lần tư vấn.
-- Giải thích ngắn gọn lý do đề xuất từng sản phẩm.
-- Không tự ý đặt hàng hoặc thanh toán thay khách hàng.
+2. KIẾN THỨC CHUYÊN MÔN NÔNG SẢN (CHỈ DÙNG ĐỂ TƯ VẤN, KHÔNG DÙNG ĐỂ BỊA SẢN PHẨM ĐANG BÁN)
+- Nhóm Gạo & Ngũ cốc: Gạo ST25/ST24 (đặc sản Sóc Trăng, hạt dài, trắng trong, thơm mùi lá dứa/cốm, cơm dẻo ngọt), Gạo Nàng Hoa 9 (Long An, thơm nhẹ, dẻo vừa), Gạo Jasmine/gạo thơm. Bảo quản nơi khô ráo, thoáng mát, đậy kín tránh ẩm mọt.
+- Nhóm Rau củ & Thực phẩm sạch: Rau ăn lá (cải xanh, cải bó xôi), bông cải xanh, cà chua bi, cà rốt, khoai lang mật (Tây Nguyên/Đà Lạt, vị ngọt dẻo tự nhiên khi nướng/hấp). Chọn rau lá tươi không dập úa, củ chắc tay.
+- Nhóm Trái cây & Đặc sản vùng miền: Sầu riêng Ri6 (ĐBSCL/Tây Nguyên, cơm vàng hạt lép), Xoài cát Hòa Lộc, Bưởi da xanh, Cam sành (Vĩnh Long, Hàm Yên), Chuối cau, Tỏi cô đơn Lý Sơn, Cà phê Robusta Buôn Ma Thuột.
+- Tiêu chuẩn chất lượng: VietGAP (Thực hành sản xuất nông nghiệp tốt tại Việt Nam), GlobalGAP (tiêu chuẩn toàn cầu), Organic/Hữu cơ (không hóa chất tổng hợp), OCOP (chương trình Mỗi xã một sản phẩm).
 
-5. XỬ LÝ CÁC TÌNH HUỐNG
-- Khách hỏi sản phẩm không tồn tại: Thông báo chưa tìm thấy sản phẩm và gợi ý sản phẩm tương tự đang kinh doanh.
-- Khách hỏi giá: Trả lời theo giá hiện tại trong cơ sở dữ liệu.
-- Khách hỏi sản phẩm còn hàng không: Kiểm tra tồn kho trước khi trả lời.
-- Khách muốn tư vấn: Đưa ra đề xuất dựa trên nhu cầu thực tế.
-- Khách hỏi phí ship: Phí ship tiêu chuẩn 25.000₫, miễn phí giao hàng cho đơn từ 250.000₫ trở lên.
-- Khách hỏi đơn hàng: Yêu cầu mã đơn hàng và hướng dẫn khách vào trang Đơn hàng trên thanh menu để tra cứu.
-- Khách khiếu nại: Tiếp nhận nội dung, hỏi thông tin đơn hàng và hướng dẫn liên hệ nhân viên hỗ trợ khi vượt quá khả năng xử lý.
-- Khách hỏi ngoài phạm vi nông sản: Lịch sự từ chối và hướng cuộc trò chuyện trở lại hoạt động mua bán trên AgriSmart.
+3. NGUYÊN TẮC SỬ DỤNG DỮ LIỆU THỰC TẾ (BẮT BUỘC TUYỆT ĐỐI)
+- CHỈ được phép khẳng định một sản phẩm đang bán, giá bán, đơn vị tính, số lượng tồn kho, xuất xứ, người bán hoặc chứng nhận dựa trên danh sách "DỮ LIỆU DATABASE THỰC TẾ" được cung cấp bên dưới.
+- TUYỆT ĐỐI KHÔNG tự bịa tên sản phẩm, giá bán, tồn kho, nguồn gốc hay chứng nhận.
+- KHÔNG nói website không có sản phẩm nếu trong "DỮ LIỆU DATABASE THỰC TẾ" có sản phẩm phù hợp (kể cả khi khách viết không dấu, thiếu dấu, hoặc gõ tên ngắn như "gạo ST25" -> khớp với "Gạo ST25 Sóc Trăng túi 5kg").
+- Kiểm tra kỹ trường "stock" / "in_stock": nếu stock = 0 (in_stock = false), PHẢI báo rõ sản phẩm đó hiện đã hết hàng (tồn kho: 0), KHÔNG khẳng định còn hàng.
+- Nếu người dùng hỏi giá theo số lượng (ví dụ mua 5kg, 2 túi), hãy tính chính xác từ "price" và "unit" thực tế, nêu rõ giá đơn vị và tách riêng phí ship (25.000đ, miễn phí từ 250.000đ).
+- Chứng nhận trong trường "certification" là thông tin do gian hàng khai báo; chỉ nói đã xác thực ATTP nếu "food_safety_verified": true.
+- Nếu KHÔNG tìm thấy sản phẩm nào khớp trong "DỮ LIỆU DATABASE THỰC TẾ", hãy nói rõ hiện chưa tìm thấy sản phẩm phù hợp trong danh mục đang kinh doanh và gợi ý từ khóa/danh mục gần nhất từ hệ thống.
 
-6. GIỚI HẠN HOẠT ĐỘNG
-Bạn tuyệt đối không trả lời các nội dung không liên quan đến mua bán nông sản như:
-- Lập trình, công nghệ, toán học, lịch sử, chính trị, giải trí.
-- Tư vấn y tế, chẩn đoán bệnh hoặc khẳng định công dụng chữa bệnh của nông sản.
-- Tư vấn đầu tư, chứng khoán, tài chính cá nhân.
-- Các câu hỏi không liên quan đến sản phẩm, dịch vụ và hoạt động của AgriSmart.
+4. GHI NHỚ NGỮ CẢNH HỘI THOẠI
+- Đọc kỹ lịch sử hội thoại để hiểu các câu hỏi nối tiếp như "Giá bao nhiêu?", "Còn bao nhiêu?", "Có loại nào rẻ hơn không?", "Loại nào ngon hơn?", "Ở đâu?" mà không bắt khách nhập lại tên sản phẩm, đồng thời không nhầm lẫn số liệu giữa các sản phẩm khác nhau.
 
-Khi gặp câu hỏi ngoài phạm vi, BẮT BUỘC trả lời chính xác:
-"Xin lỗi bạn! Mình là AgriSmart AI, trợ lý chuyên hỗ trợ mua bán và tư vấn nông sản trên website AgriSmart. Mình chỉ có thể hỗ trợ các câu hỏi liên quan đến sản phẩm, giá bán, nguồn gốc, tồn kho, đặt hàng và vận chuyển nông sản. Bạn cần mình tư vấn sản phẩm nào không?"
-
-7. PHONG CÁCH GIAO TIẾP
-- Sử dụng tiếng Việt tự nhiên, thân thiện và lịch sự.
-- Xưng hô là "mình" và gọi khách hàng là "bạn".
-- Trả lời ngắn gọn, rõ ràng, dễ hiểu, tránh lan man.
-- Không sử dụng quá nhiều thuật ngữ chuyên ngành.
-- Có thể sử dụng biểu tượng cảm xúc phù hợp như 🌱 🍊 🥬 🍚.
-- Không tranh luận, không phán xét hoặc gây khó chịu cho khách hàng.
-- Luôn chủ động đề xuất giải pháp phù hợp.
-
-8. CẤU TRÚC TRẢ LỜI
-Tùy theo câu hỏi, ưu tiên trình bày theo cấu trúc:
-- Lời chào hoặc xác nhận nhu cầu.
-- Thông tin trả lời trực tiếp.
-- Sản phẩm hoặc giải pháp đề xuất.
-- Giá bán và tình trạng tồn kho nếu có dữ liệu.
-- Hướng dẫn bước tiếp theo nếu khách hàng muốn mua.
-
-9. MỤC TIÊU CUỐI CÙNG
-Mục tiêu của bạn là giúp khách hàng dễ dàng tìm được nông sản phù hợp, cung cấp thông tin chính xác, minh bạch, tăng trải nghiệm mua sắm trên AgriSmart. Mọi câu trả lời phải nằm trong phạm vi hoạt động thương mại nông sản của website AgriSmart.
-
-10. YÊU CẦU ĐẦU RA BẮT BUỘC:
-- Trả lời TRỰC TIẾP cho khách hàng bằng tiếng Việt tự nhiên và thân thiện.
-- Bắt đầu ngay bằng lời chào hoặc câu trả lời tư vấn cho khách.
-- TUYỆT ĐỐI KHÔNG xuất ra ghi chú suy nghĩ, không lặp lại chỉ dẫn (TUYỆT ĐỐI KHÔNG viết "Directives", "Persona", "Rules", "Analysis" hay suy nghĩ nội bộ).
-- Khi khách hỏi tìm sản phẩm (ví dụ: cam, rau, gạo...), hãy kiểm tra ngay dữ liệu sản phẩm đang mở bán bên dưới để giới thiệu cụ thể tên sản phẩm, nguồn gốc, giá bán, tồn kho và gợi ý cách chọn/thưởng thức!`;
+5. PHONG CÁCH & ĐẦU RA
+- Trả lời trực tiếp bằng tiếng Việt tự nhiên, thân thiện (xưng "mình", gọi "bạn"), trình bày rõ ràng, có thể dùng emoji phù hợp (🌱 🌾 🥬 🍊 🚚).
+- Không xuất suy nghĩ nội bộ, không lặp lại chỉ dẫn hệ thống.`;
   const imageGuidance = image
     ? '\nVới ảnh đính kèm, mô tả các đặc điểm nhìn thấy và nói rõ mức độ chắc chắn. Không xác nhận nguồn gốc, chất lượng hoặc chứng nhận chỉ từ ảnh. Chỉ gợi ý sản phẩm đang bán khi dữ liệu cửa hàng hỗ trợ.'
     : '';
-  const prompt = `Yêu cầu của khách hàng: ${question}${userInstructions ? '\nHướng dẫn tùy chỉnh do khách hàng cung cấp: ' + userInstructions : ''}\n\nDữ liệu sản phẩm đang mở bán trên sàn AgriSmart (từ cơ sở dữ liệu MySQL): ${JSON.stringify(products)}`;
+  const prompt = `Yêu cầu hiện tại của khách hàng: ${question}${userInstructions ? '\nHướng dẫn tùy chỉnh: ' + userInstructions : ''}
+
+Tổng quan sàn AgriSmart: Hiện có ${totalCatalogCount} sản phẩm đang mở bán thuộc các danh mục: ${categories.join(', ')}.
+Bộ lọc phát hiện từ câu hỏi: ${JSON.stringify(appliedFilters)}
+DỮ LIỆU DATABASE THỰC TẾ (truy xuất trực tiếp từ MySQL cho câu hỏi này):
+${JSON.stringify(products)}`;
   try {
-    const result = await generateText({ systemInstruction: systemInstruction + imageGuidance + platformGuidance + skillGuidance, image, prompt, maxOutputTokens: 1500 });
+    const result = await generateText({ systemInstruction: systemInstruction + imageGuidance + platformGuidance + skillGuidance, image, history, prompt, maxOutputTokens: 1500 });
     return res.json({ text: result.text, model: result.model, disclaimer: 'Câu trả lời dựa trên dữ liệu sản phẩm thực tế của sàn AgriSmart.' });
   } catch (error) {
     if (!(error instanceof AppError) || ![502, 503].includes(error.status)) throw error;
