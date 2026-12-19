@@ -481,9 +481,14 @@ router.get('/product-food-safety-certificates', asyncHandler(async (req, res) =>
   if (!['pending', 'verified', 'rejected', 'all'].includes(status)) throw new AppError(400, 'Trạng thái minh chứng không hợp lệ.');
   const [rows] = await pool.query(
     `SELECT c.id, c.product_id, c.seller_id, c.file_name, c.mime_type, c.file_size, c.status, c.review_note,
-            c.reviewed_at, c.created_at, c.updated_at, p.name product_name, sp.farm_name,
+            c.reviewed_at, c.created_at, c.updated_at, p.name product_name, p.description product_description,
+            p.price product_price, p.unit product_unit, p.origin product_origin, p.region product_region,
+            p.harvest_date product_harvest_date, p.storage_condition product_storage_condition,
+            p.traceability_code product_traceability_code, p.certification product_claimed_certification,
+            cat.name category_name, sp.farm_name,
             u.name representative_name, u.email, u.public_id
      FROM product_food_safety_certificates c JOIN products p ON p.id = c.product_id
+     LEFT JOIN categories cat ON cat.id = p.category_id
      LEFT JOIN seller_profiles sp ON sp.user_id = c.seller_id JOIN users u ON u.id = c.seller_id
      ${status === 'all' ? '' : 'WHERE c.status = ?'} ORDER BY FIELD(c.status, 'pending', 'rejected', 'verified'), c.updated_at DESC LIMIT 300`,
     status === 'all' ? [] : [status],
@@ -514,11 +519,26 @@ router.patch('/product-food-safety-certificates/:id/status', asyncHandler(async 
   try {
     await conn.beginTransaction();
     const [[certificate]] = await conn.query(
-      `SELECT c.id, c.product_id, c.seller_id, p.name product_name, sp.farm_name
+      `SELECT c.id, c.product_id, c.seller_id, p.name product_name, p.category_id product_category_id, p.unit product_unit,
+              p.description product_description, p.origin product_origin, p.region product_region,
+              DATE_FORMAT(p.harvest_date, '%Y-%m-%d') product_harvest_date,
+              p.storage_condition product_storage_condition, sp.farm_name
        FROM product_food_safety_certificates c JOIN products p ON p.id = c.product_id
        LEFT JOIN seller_profiles sp ON sp.user_id = c.seller_id WHERE c.id = ? FOR UPDATE`, [id],
     );
     if (!certificate) throw new AppError(404, 'Không tìm thấy minh chứng ATTP.');
+    if (status === 'verified') {
+      const harvestDate = String(certificate.product_harvest_date || '');
+      const validHarvestDate = /^\d{4}-\d{2}-\d{2}$/.test(harvestDate)
+        && harvestDate <= new Date().toISOString().slice(0, 10);
+      if (String(certificate.product_name || '').trim().length < 2 || !certificate.product_category_id
+        || String(certificate.product_unit || '').trim().length < 1
+        || String(certificate.product_description || '').trim().length < 10
+        || String(certificate.product_origin || '').trim().length < 2 || String(certificate.product_region || '').trim().length < 2
+        || !validHarvestDate || String(certificate.product_storage_condition || '').trim().length < 3) {
+        throw new AppError(409, 'Chưa thể duyệt: người bán cần hoàn thiện tên, danh mục, đơn vị, mô tả, nguồn gốc, khu vực, ngày thu hoạch và điều kiện bảo quản.');
+      }
+    }
     await conn.query(
       `UPDATE product_food_safety_certificates SET status = ?, review_note = ?, reviewed_by = ?, reviewed_at = NOW() WHERE id = ?`,
       [status, note || null, req.user.id, id],

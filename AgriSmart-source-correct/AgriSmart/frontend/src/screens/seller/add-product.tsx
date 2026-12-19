@@ -140,7 +140,7 @@ export function SellerAddProductPage() {
     region: "",
     harvestDate: "",
     quantity: "",
-    unit: "",
+    unit: "kg",
     price: "",
     batchId: "",
     quality: "",
@@ -277,6 +277,11 @@ export function SellerAddProductPage() {
       toast({ title: "Thiếu hình ảnh sản phẩm", description: "Cần tối thiểu 2 hình ảnh để đăng sản phẩm.", variant: "destructive" });
       return;
     }
+    if (!form.category || !form.unit) {
+      setMediaError("Hãy chọn danh mục và đơn vị tính cho sản phẩm.");
+      toast({ title: "Thiếu thông tin sản phẩm", description: "Danh mục và đơn vị tính là thông tin bắt buộc.", variant: "destructive" });
+      return;
+    }
     const categoryId = categories.find((category) => category.slug === categorySlug)?.id;
     if (!categoryId) { toast({ title: "Không tải được danh mục", description: "Kiểm tra API danh mục rồi thử lại.", variant: "destructive" }); return; }
     if (priceLooksUnusual && !window.confirm(`Giá nhập khác nhiều so với giá tham khảo cùng đơn vị (${formatPrice(comparableMedian)}/${form.unit}). Bạn đã kiểm tra đúng giá chưa?`)) return;
@@ -310,7 +315,7 @@ export function SellerAddProductPage() {
         <div className="mb-6">
           <h1 className="text-2xl font-bold mb-1">Đăng bán nông sản</h1>
           <p className="text-sm text-stone-500">
-            Nhập thông tin và thêm ảnh sản phẩm trước khi lưu.
+            Khai báo đầy đủ thông tin, ảnh và hồ sơ ATTP. Sản phẩm chỉ được hiển thị sau khi Admin xác minh hồ sơ.
           </p>
         </div>
 
@@ -342,16 +347,16 @@ export function SellerAddProductPage() {
                   </Select>
                 </div>
                 <div>
-                  <Label className="text-xs">Nguồn gốc</Label>
-                  <Input value={form.origin} onChange={(e) => setForm({ ...form, origin: e.target.value })} placeholder="Krông Pắc, Đắk Lắk" className="h-10 mt-1" />
+                  <Label className="text-xs">Nguồn gốc *</Label>
+                  <Input value={form.origin} onChange={(e) => setForm({ ...form, origin: e.target.value })} placeholder="Krông Pắc, Đắk Lắk" className="h-10 mt-1" required minLength={2} maxLength={160} />
                 </div>
                 <div>
-                  <Label className="text-xs">Khu vực trồng</Label>
-                  <Input value={form.region} onChange={(e) => setForm({ ...form, region: e.target.value })} placeholder="Tây Nguyên" className="h-10 mt-1" />
+                  <Label className="text-xs">Khu vực trồng *</Label>
+                  <Input value={form.region} onChange={(e) => setForm({ ...form, region: e.target.value })} placeholder="Tây Nguyên" className="h-10 mt-1" required minLength={2} maxLength={160} />
                 </div>
                 <div>
                   <Label className="text-xs">Ngày thu hoạch *</Label>
-                  <Input type="date" value={form.harvestDate} onChange={(e) => setForm({ ...form, harvestDate: e.target.value })} className="h-10 mt-1" required />
+                  <Input type="date" value={form.harvestDate} onChange={(e) => setForm({ ...form, harvestDate: e.target.value })} className="h-10 mt-1" required max={new Date().toISOString().slice(0, 10)} />
                 </div>
                 <div>
                   <Label className="text-xs">Số lượng *</Label>
@@ -359,7 +364,7 @@ export function SellerAddProductPage() {
                 </div>
                 <div>
                   <Label className="text-xs">Đơn vị *</Label>
-                  <Select onValueChange={(v) => setForm({ ...form, unit: v })}>
+                  <Select value={form.unit} onValueChange={(v) => setForm({ ...form, unit: v })}>
                     <SelectTrigger className="h-10 mt-1"><SelectValue placeholder="kg" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="kg">kg</SelectItem>
@@ -384,16 +389,16 @@ export function SellerAddProductPage() {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <Label className="text-xs">Mô tả sản phẩm</Label>
-                  <Textarea value={form.desc} onChange={(e) => setForm({ ...form, desc: e.target.value })} placeholder="Mô tả chi tiết về sản phẩm..." className="min-h-[80px] mt-1" />
+                  <Label className="text-xs">Mô tả sản phẩm *</Label>
+                  <Textarea value={form.desc} onChange={(e) => setForm({ ...form, desc: e.target.value })} placeholder="Mô tả chi tiết về sản phẩm..." className="min-h-[80px] mt-1" required minLength={10} maxLength={5000} />
                 </div>
                 <div>
                   <Label className="text-xs">Thông tin chất lượng</Label>
                   <Input value={form.quality} onChange={(e) => setForm({ ...form, quality: e.target.value })} placeholder="OCOP 5 SAO, độ đường 32°Bx" className="h-10 mt-1" />
                 </div>
                 <div>
-                  <Label className="text-xs">Phương thức bảo quản</Label>
-                  <Input value={form.storage} onChange={(e) => setForm({ ...form, storage: e.target.value })} placeholder="Nhiệt độ phòng, tránh ánh nắng" className="h-10 mt-1" />
+                  <Label className="text-xs">Phương thức bảo quản *</Label>
+                  <Input value={form.storage} onChange={(e) => setForm({ ...form, storage: e.target.value })} placeholder="Nhiệt độ phòng, tránh ánh nắng" className="h-10 mt-1" required minLength={3} maxLength={255} />
                 </div>
               </div>
             </Card>
@@ -404,7 +409,7 @@ export function SellerAddProductPage() {
                 <h2 className="text-lg font-bold">Minh chứng ATTP của sản phẩm *</h2>
                 <Badge className="border-amber-200 bg-amber-50 text-amber-800" variant="outline">Bắt buộc để đăng bán</Badge>
               </div>
-              <p className="mb-3 text-sm text-stone-600">Đính kèm giấy chứng nhận hoặc tài liệu ATTP của mặt hàng. Sản phẩm được giữ ẩn khỏi người mua cho đến khi quản trị viên xác minh. Chấp nhận PDF, JPG, PNG, WebP, tối đa 5 MB.</p>
+              <p className="mb-3 text-sm text-stone-600">Đính kèm giấy chứng nhận hoặc căn cứ ATTP hợp lệ của mặt hàng. Admin sẽ kiểm tra hồ sơ và thông tin sản phẩm; mặt hàng được giữ ẩn khỏi người mua đến khi được xác minh. Chấp nhận PDF, JPG, PNG, WebP, tối đa 5 MB.</p>
               <label htmlFor="product-food-safety-certificate" className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-green-200 bg-green-50 px-4 text-sm font-semibold text-green-900 hover:bg-green-100">
                 <Upload className="size-4" />{certificateFile ? "Chọn tệp khác" : "Tải minh chứng ATTP"}
               </label>

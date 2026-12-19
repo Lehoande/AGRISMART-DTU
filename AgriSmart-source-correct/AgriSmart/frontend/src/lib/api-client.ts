@@ -684,6 +684,10 @@ export function decideAdminProductBatch(id: number, status: "approved" | "reject
 
 export type AdminProductFoodSafetyCertificate = ProductFoodSafetyCertificate & {
   product_name: string; farm_name: string | null; representative_name: string; email: string; public_id: string;
+  product_description: string | null; product_price: number | string; product_unit: string;
+  product_origin: string | null; product_region: string | null; product_harvest_date: string | null;
+  product_storage_condition: string | null; product_traceability_code: string | null;
+  product_claimed_certification: string | null; category_name: string | null;
 };
 
 export function getAdminProductFoodSafetyCertificates(status: "pending" | "verified" | "rejected" | "all" = "pending") {

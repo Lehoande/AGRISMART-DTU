@@ -8,6 +8,7 @@ const { parseOptionalJpeg } = require('../lib/jpeg');
 const { findProductVideoFile } = require('../lib/videoFile');
 const { publicFoodSafetyEligibility } = require('../lib/productFoodSafety');
 const { createOpeningBatch, setProductStock } = require('../services/productBatchInventory');
+const { notifyUser } = require('../services/notificationService');
 const { writePrivateFile, readPrivateFile, deletePrivateFile } = require('../services/privateFileStore');
 const { readDirectUpload, deleteDirectUpload } = require('../services/directUploads');
 
@@ -311,11 +312,32 @@ router.post('/', auth(), allowRoles('seller', 'admin', 'manager'), requireApprov
   const name = String(p.name || '').trim();
   const price = Number(p.price);
   const stock = Number(p.stock);
+  const sellerSubmission = req.user.role === 'seller';
+  const categoryId = p.category_id ? positiveInt(p.category_id, 'category_id') : null;
+  const description = String(p.description || '').trim();
+  const origin = String(p.origin || '').trim();
+  const region = String(p.region || '').trim();
+  const harvestDate = String(p.harvest_date || '').trim();
+  const storageCondition = String(p.storage_condition || '').trim();
+  const unit = String(p.unit || (sellerSubmission ? '' : 'kg')).trim();
   if (name.length < 2 || name.length > 180 || !Number.isFinite(price) || price <= 0 || !Number.isInteger(stock) || stock < 0) {
     throw new AppError(400, 'Tên, giá và tồn kho sản phẩm không hợp lệ');
   }
+  if (sellerSubmission) {
+    const validHarvestDate = /^\d{4}-\d{2}-\d{2}$/.test(harvestDate)
+      && !Number.isNaN(Date.parse(`${harvestDate}T00:00:00Z`))
+      && new Date(`${harvestDate}T00:00:00Z`).toISOString().slice(0, 10) === harvestDate
+      && harvestDate <= new Date().toISOString().slice(0, 10);
+    if (!categoryId || unit.length < 1 || unit.length > 40 || description.length < 10 || description.length > 5000
+      || origin.length < 2 || origin.length > 160 || region.length < 2 || region.length > 160
+      || !validHarvestDate || storageCondition.length < 3 || storageCondition.length > 255) {
+      throw new AppError(400, 'Người bán cần khai báo danh mục, mô tả, nguồn gốc, khu vực, ngày thu hoạch và điều kiện bảo quản hợp lệ.');
+    }
+    const [[category]] = await pool.query('SELECT id FROM categories WHERE id = ?', [categoryId]);
+    if (!category) throw new AppError(400, 'Danh mục sản phẩm không hợp lệ.');
+  }
   const slug = String(p.slug || name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/đ/g, 'd').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')).slice(0, 200);
-  const sellerId = req.user.role === 'seller' ? req.user.id : (p.seller_id || null);
+  const sellerId = sellerSubmission ? req.user.id : (p.seller_id || null);
 
   let photoBuffers = [];
   const pendingPhotoKeys = [];
@@ -370,14 +392,14 @@ router.post('/', auth(), allowRoles('seller', 'admin', 'manager'), requireApprov
       `INSERT INTO products(category_id,name,slug,description,price,unit,stock,origin,farmer_name,image_url,
         traceability_code,seller_id,certification,region,harvest_date,storage_condition,video_url)
        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [p.category_id || null, name, uniqueSlug, String(p.description || '').slice(0, 5000), price,
-        String(p.unit || 'kg').slice(0, 40), stock, String(p.origin || '').slice(0, 160), farmerName,
+      [categoryId, name, uniqueSlug, description.slice(0, 5000), price,
+        unit.slice(0, 40), stock, origin.slice(0, 160), farmerName,
         String(p.image_url || '').slice(0, 2000), productCode, sellerId,
-        p.certification || null, p.region || null, p.harvest_date || null, p.storage_condition || null, validateVideoUrl(p.video_url)],
+        p.certification || null, region || null, harvestDate || null, storageCondition || null, validateVideoUrl(p.video_url)],
     );
     const productId = result.insertId;
     await createOpeningBatch(conn, {
-      productId, sellerId, stock, harvestDate: p.harvest_date || null,
+      productId, sellerId, stock, harvestDate: harvestDate || null,
     });
     if (photoBuffers.length) {
       for (let i = 0; i < storedPhotoKeys.length; i += 1) {
@@ -417,7 +439,38 @@ router.patch('/:id', auth(), allowRoles('seller', 'admin', 'manager'), requireAp
   if (!keys.length) throw new AppError(400, 'Không có trường cần cập nhật');
   if (p.price !== undefined && (!Number.isFinite(Number(p.price)) || Number(p.price) <= 0)) throw new AppError(400, 'Giá không hợp lệ');
   if (p.stock !== undefined && (!Number.isInteger(Number(p.stock)) || Number(p.stock) < 0)) throw new AppError(400, 'Tồn kho không hợp lệ');
-  if (p.stock === undefined) {
+  const safetyReviewFields = new Set(['category_id', 'name', 'description', 'origin', 'region', 'harvest_date', 'storage_condition']);
+  const requiresSafetyReview = req.user.role === 'seller' && keys.some(key => safetyReviewFields.has(key));
+  if (requiresSafetyReview) {
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [[product]] = await conn.query('SELECT id FROM products WHERE id = ? AND seller_id = ? FOR UPDATE', [id, req.user.id]);
+      if (!product) throw new AppError(404, 'Không tìm thấy sản phẩm');
+      const otherKeys = keys.filter(key => key !== 'stock');
+      if (otherKeys.length) {
+        await conn.query(`UPDATE products SET ${otherKeys.map(key => `${key} = ?`).join(', ')} WHERE id = ?`, [...otherKeys.map(key => p[key]), id]);
+      }
+      if (p.stock !== undefined) await setProductStock(conn, id, Number(p.stock));
+      const [certificate] = await conn.query(
+        `UPDATE product_food_safety_certificates SET status = 'pending', review_note = ?, reviewed_by = NULL, reviewed_at = NULL
+         WHERE product_id = ? AND seller_id = ? AND status = 'verified'`,
+        ['Thông tin sản phẩm đã thay đổi; cần Admin rà soát lại ATTP trước khi hiển thị.', id, req.user.id],
+      );
+      if (certificate.affectedRows) {
+        await notifyUser(conn, req.user.id, {
+          type: 'product_food_safety_pending', title: 'Sản phẩm chờ Admin duyệt lại',
+          message: 'Bạn đã thay đổi thông tin nguồn gốc hoặc an toàn sản phẩm. Mặt hàng tạm ẩn đến khi Admin rà soát lại hồ sơ ATTP.',
+        });
+      }
+      await conn.commit();
+    } catch (error) {
+      await conn.rollback();
+      throw error;
+    } finally {
+      conn.release();
+    }
+  } else if (p.stock === undefined) {
     await pool.query(`UPDATE products SET ${keys.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`, [...keys.map((key) => p[key]), id]);
   } else {
     const conn = await pool.getConnection();
